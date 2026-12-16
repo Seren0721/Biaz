@@ -103,6 +103,16 @@ if (fs.existsSync('fail-' + event)) process.exit(23);
             launch(["install", "build"])
             launch([])
 
+            presets = root / "internal/platform/provider-presets.json"
+            presets.parent.mkdir(parents=True, exist_ok=True)
+            presets.write_text("[]")
+            now_time = dist.stat().st_mtime
+            os.utime(dist, (now_time - 20, now_time - 20))
+            os.utime(presets, (now_time - 10, now_time - 10))
+            os.utime(binary, (now_time, now_time))
+            launch(["build"])
+            launch([])
+
 
 if __name__ == "__main__":
     unittest.main()

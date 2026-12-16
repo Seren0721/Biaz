@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
@@ -202,6 +201,8 @@ func (rt *RuntimeIntegration) bindUnpackDevice(taskID, serial string) error {
 
 func (rt *RuntimeIntegration) selectUnpackImage(ctx context.Context) (device.SystemImage, error) {
 	manager := rt.devices.manager
+	// manager.Images already ranks installed, host-compatible, rootable and
+	// system-CA-compatible images (API 26–33 standard 4KB builds) first.
 	usable := func(images []device.SystemImage) []device.SystemImage {
 		result := []device.SystemImage{}
 		for _, image := range images {
@@ -210,12 +211,6 @@ func (rt *RuntimeIntegration) selectUnpackImage(ctx context.Context) (device.Sys
 			}
 			result = append(result, image)
 		}
-		sort.Slice(result, func(i, j int) bool {
-			if result[i].Installed != result[j].Installed {
-				return result[i].Installed
-			}
-			return result[i].API > result[j].API
-		})
 		return result
 	}
 	if images, err := manager.Images(ctx, false); err == nil {
@@ -234,7 +229,7 @@ func (rt *RuntimeIntegration) selectUnpackImage(ctx context.Context) (device.Sys
 	if abi != "arm64-v8a" && abi != "x86_64" {
 		return device.SystemImage{}, fmt.Errorf("本机架构 %s 没有可用的 google_apis 系统镜像", abi)
 	}
-	return device.SystemImage{ID: "system-images;android-35;google_apis;" + abi, API: 35, Variant: "google_apis", ABI: abi, Compatible: true}, nil
+	return device.SystemImage{ID: "system-images;android-33;google_apis;" + abi, API: 33, Variant: "google_apis", ABI: abi, Compatible: true}, nil
 }
 
 func (rt *RuntimeIntegration) runUnpackSDKJob(ctx context.Context, taskID, stateID string, op device.SDKOperation) (SDKJob, error) {

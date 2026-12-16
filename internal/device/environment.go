@@ -23,6 +23,83 @@ type VPNPermissionLease struct {
 var vpnMode = regexp.MustCompile(`(?m)^\s*ACTIVATE_VPN:\s*(allow|ignore|deny|default|foreground)(?:;|\s|$)`)
 var vpnUnset = regexp.MustCompile(`^No operations\.?\s*(?:Default mode:\s*(?:allow|ignore|deny|default|foreground))?$`)
 var vpnOwner = regexp.MustCompile(`(?m)^\s*0:\s*(\S[^\r\n]*)`)
+var vpnTransport = regexp.MustCompile(`\bTransports:\s*(?:[A-Z0-9_]+\|)*VPN(?:\|[A-Z0-9_]+)*\b`)
+var vpnNetworkType = regexp.MustCompile(`\btype:\s*VPN\b|\bni\{\s*VPN\b`)
+
+func leadingSpaces(line string) int {
+	n := 0
+	for _, r := range line {
+		if r == ' ' || r == '\t' {
+			n++
+		} else {
+			break
+		}
+	}
+	return n
+}
+
+// activeVPNInConnectivityDump inspects only the "Current Networks:" section of
+// `dumpsys connectivity`. SystemUI and apps always register LISTEN
+// NetworkRequests with `Transports: VPN`, and event logs retain past VPN
+// sessions; matching the full dump produces false positives on idle emulators.
+func activeVPNInConnectivityDump(dump string) (active bool, verified bool) {
+	lines := strings.Split(strings.ReplaceAll(dump, "\r\n", "\n"), "\n")
+	inSection := false
+	sectionIndent := 0
+	skipIndent := -1
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if !inSection {
+			if trimmed == "Current Networks:" {
+				inSection = true
+				sectionIndent = leadingSpaces(line)
+			}
+			continue
+		}
+		if trimmed == "" {
+			continue
+		}
+		indent := leadingSpaces(line)
+		if indent <= sectionIndent {
+			break
+		}
+		if skipIndent >= 0 {
+			if indent > skipIndent {
+				continue
+			}
+			skipIndent = -1
+		}
+		if trimmed == "Requests:" || strings.EqualFold(trimmed, "Validation logs:") {
+			skipIndent = indent
+			continue
+		}
+		if strings.Contains(trimmed, "NetworkRequest [") {
+			continue
+		}
+		if vpnTransport.MatchString(trimmed) || vpnNetworkType.MatchString(trimmed) {
+			return true, true
+		}
+	}
+	return false, inSection
+}
+
+func (l *Lab) legacyVPNActive(ctx context.Context) (active, verified bool, err error) {
+	out, err := l.commandOutput(ctx, 2<<20, "shell", "dumpsys", "connectivity", "--short")
+	if err == nil {
+		if active, verified = activeVPNInConnectivityDump(string(out)); verified {
+			return active, true, nil
+		}
+	}
+	fallbackOut, fallbackErr := l.commandOutput(ctx, 2<<20, "shell", "dumpsys", "connectivity")
+	if fallbackErr != nil {
+		if err != nil {
+			return false, false, err
+		}
+		return false, false, fallbackErr
+	}
+	active, verified = activeVPNInConnectivityDump(string(fallbackOut))
+	return active, verified, nil
+}
 
 func (l *Lab) vpnPermission(ctx context.Context) (string, error) {
 	out, err := l.Command(ctx, "shell", "cmd", "appops", "get", "--user", "0", "com.baiz.capture", "ACTIVATE_VPN")
@@ -53,18 +130,22 @@ func (l *Lab) PlanVPNPermission(ctx context.Context) (*VPNPermissionLease, error
 		return nil, fmt.Errorf("仅自动准备模拟器主用户，其他用户需手动确认 VPN")
 	}
 	owners, err := l.Command(ctx, "shell", "dumpsys", "vpn_management")
-	if err != nil || !strings.Contains(string(owners), "VPNs:") {
+	_, vpnSection, hasVPNs := strings.Cut(string(owners), "VPNs:")
+	if err != nil || !hasVPNs {
 		return nil, fmt.Errorf("无法核对已有 VPN，未自动替换设备通道")
 	}
-	if match := vpnOwner.FindStringSubmatch(string(owners)); len(match) == 2 {
+	if match := vpnOwner.FindStringSubmatch(vpnSection); len(match) == 2 {
 		owner := strings.TrimSpace(match[1])
 		if owner != "com.baiz.capture" && owner != "[Legacy VPN]" {
 			return nil, fmt.Errorf("设备已有其他 VPN 配置，未替换；请先在设备页处理")
 		}
 		if owner == "[Legacy VPN]" {
-			out, err := l.Command(ctx, "shell", "dumpsys", "connectivity")
-			if err != nil || strings.Contains(string(out), "Transports: VPN") || strings.Contains(string(out), "type: VPN") {
-				return nil, fmt.Errorf("设备已有 VPN 或无法核对连接，未替换")
+			active, verified, err := l.legacyVPNActive(ctx)
+			if err != nil || !verified {
+				return nil, fmt.Errorf("无法核对当前网络连接，未自动替换 VPN")
+			}
+			if active {
+				return nil, fmt.Errorf("设备当前存在活跃 VPN 连接，未替换；请先关闭设备中的 VPN 后重试")
 			}
 		}
 	}

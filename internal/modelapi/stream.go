@@ -51,7 +51,7 @@ func (c *Client) streamOnce(ctx context.Context, input map[string]any, delta fun
 		return nil, err
 	}
 	format := Format(c.Config.Format)
-	body := input
+	body := cloneMap(input)
 	path := "/responses"
 	if format != Responses {
 		body, err = c.chatRequest(input, defs)
@@ -65,6 +65,7 @@ func (c *Client) streamOnce(ctx context.Context, input map[string]any, delta fun
 			if err != nil {
 				return nil, err
 			}
+			c.applyAnthropicCaching(body)
 		}
 	}
 	body["model"] = c.Config.Model
@@ -131,6 +132,7 @@ func (c *Client) streamOnce(ctx context.Context, input map[string]any, delta fun
 	usage := map[string]any{}
 	calls := map[int]map[string]any{}
 	argumentFragments := map[int]int{}
+	lastCallIdx := 0
 	blocks := map[int]map[string]any{}
 	args := map[int]string{}
 	text, stop := "", ""
@@ -179,15 +181,30 @@ func (c *Client) streamOnce(ctx context.Context, input map[string]any, delta fun
 				if str(choice["finish_reason"]) != "" {
 					stop = str(choice["finish_reason"])
 				}
-				for _, cv := range array(d["tool_calls"]) {
+				toolDeltaList := array(d["tool_calls"])
+				for pos, cv := range toolDeltaList {
 					call := object(cv)
-					idx := number(call["index"])
+					idx := pos
+					if _, hasIndex := call["index"]; hasIndex {
+						idx = number(call["index"])
+					} else if len(toolDeltaList) == 1 && str(call["id"]) == "" && len(calls) > 0 {
+						idx = lastCallIdx
+					} else if cid := str(call["id"]); cid != "" {
+						for calls[idx] != nil && str(calls[idx]["id"]) != "" && str(calls[idx]["id"]) != cid {
+							idx++
+						}
+					}
+					lastCallIdx = idx
 					if calls[idx] == nil {
 						calls[idx] = map[string]any{"id": "", "function": map[string]any{"name": "", "arguments": ""}}
 					}
 					target := calls[idx]
-					if str(call["id"]) != "" {
-						target["id"] = str(target["id"]) + str(call["id"])
+					if cid := str(call["id"]); cid != "" && str(target["id"]) != cid {
+						if str(target["id"]) == "" {
+							target["id"] = cid
+						} else {
+							target["id"] = str(target["id"]) + cid
+						}
 					}
 					fn := object(call["function"])
 					if _, ok := fn["arguments"].(string); ok {

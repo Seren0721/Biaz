@@ -382,7 +382,13 @@ func (d *DeviceRelay) mitm(c net.Conn, r *bufio.Reader, authority string) {
 	d.mu.Unlock()
 	defer func() { d.mu.Lock(); delete(d.conns, up); d.mu.Unlock() }()
 	done := make(chan struct{})
-	go func() { io.Copy(up, r); up.Close(); close(done) }()
+	go func() {
+		io.Copy(up, r)
+		if tcp, ok := up.(*net.TCPConn); ok {
+			tcp.CloseWrite()
+		}
+		close(done)
+	}()
 	io.Copy(c, br)
 	c.Close()
 	up.Close()

@@ -64,4 +64,14 @@ it('renders newer official Windows image variants with a useful name',async()=>{
  fireEvent.click(await screen.findByRole('button',{name:'系统镜像'}))
  expect(await screen.findByText('Google APIs · 16KB')).toBeInTheDocument()
  expect(screen.getByText('Android API 37.2')).toBeInTheDocument()
+ expect(screen.getByText(/16KB 页大小实验内核/)).toBeInTheDocument()
+ expect(screen.getByText(/Android 14\+ 暂需手动配置证书/)).toBeInTheDocument()
+})
+
+it('highlights recommended API 33 images that support root and automatic system CA',async()=>{
+ const recommended={...image,id:'system-images;android-33;google_apis;arm64-v8a',api:33,variant:'google_apis',abi:'arm64-v8a',compatible:true,installed:true}
+ vi.stubGlobal('fetch',vi.fn(async(path:string)=>path==='/api/devices/android-sdk'?response({environment,jobs:[]}):response({images:[recommended]})))
+ render(<EmulatorManager emulators={{available:true,emulators:[]}} loading={false} error="" readOnly={false} busy={false} onLaunch={vi.fn()} onRefresh={vi.fn()}/>)
+ fireEvent.click(await screen.findByRole('button',{name:'系统镜像'}))
+ expect(await screen.findByText(/推荐（支持 Root 与自动系统 CA）/)).toBeInTheDocument()
 })

@@ -68,3 +68,33 @@ func TestSDKCatalogCancelledBeforeFallbackDoesNotFetch(t *testing.T) {
 		t.Fatal("cancelled query succeeded")
 	}
 }
+
+func TestSDKImagesRankRootAndSystemCACompatibleBuildsFirst(t *testing.T) {
+	m, _, _ := sdkSetup(t)
+	abi := m.SDKStatus().ABI
+	m.options.SDKRunner = imageListRunner{output: fmt.Sprintf(
+		"Available Packages:\n"+
+			" system-images;android-36;google_apis_playstore;%s | 1 | Play 36\n"+
+			" system-images;android-35;google_apis_ps16k;%s | 1 | 16KB 35\n"+
+			" system-images;android-35;google_apis;%s | 1 | Standard 35\n"+
+			" system-images;android-33;default;%s | 1 | AOSP 33\n"+
+			" system-images;android-33;google_apis;%s | 1 | Google APIs 33\n",
+		abi, abi, abi, abi, abi,
+	)}
+	images, err := m.Images(context.Background(), true)
+	if err != nil || len(images) != 5 {
+		t.Fatalf("unexpected images=%+v err=%v", images, err)
+	}
+	want := []string{
+		"system-images;android-33;google_apis;" + abi,
+		"system-images;android-33;default;" + abi,
+		"system-images;android-35;google_apis;" + abi,
+		"system-images;android-35;google_apis_ps16k;" + abi,
+		"system-images;android-36;google_apis_playstore;" + abi,
+	}
+	for i, id := range want {
+		if images[i].ID != id {
+			t.Fatalf("position %d: got %s, want %s", i, images[i].ID, id)
+		}
+	}
+}

@@ -15,11 +15,48 @@ import (
 	"time"
 )
 
+type stderrBuffer struct {
+	mu    sync.Mutex
+	b     []byte
+	limit int
+}
+
+func (s *stderrBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := len(p)
+	if n >= s.limit {
+		s.b = append(s.b[:0], p[n-s.limit:]...)
+	} else {
+		if len(s.b)+n > s.limit {
+			s.b = append(s.b[:0], s.b[len(s.b)+n-s.limit:]...)
+		}
+		s.b = append(s.b, p...)
+	}
+	return n, nil
+}
+
+func (s *stderrBuffer) Summary() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	raw := string(s.b)
+	s.mu.Unlock()
+	text := strings.Join(strings.Fields(strings.ToValidUTF8(raw, "")), " ")
+	runes := []rune(text)
+	if len(runes) > 600 {
+		return "…" + string(runes[len(runes)-600:])
+	}
+	return text
+}
+
 type Client struct {
 	mu                  sync.Mutex
 	next                int
 	input               io.WriteCloser
 	scan                *bufio.Scanner
+	stderr              *stderrBuffer
 	close               func()
 	url, token, session string
 	http                *http.Client
@@ -35,6 +72,8 @@ func Stdio(ctx context.Context, command string, args, env []string, cwd string) 
 	cmd.Dir = cwd
 	cmd.Env = env
 	cmd.WaitDelay = time.Second
+	stderr := &stderrBuffer{limit: 4096}
+	cmd.Stderr = stderr
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -48,7 +87,9 @@ func Stdio(ctx context.Context, command string, args, env []string, cwd string) 
 		return nil, err
 	}
 	var once sync.Once
-	return Attach(in, out, func() { once.Do(func() { in.Close(); process.Kill(); process.Wait() }) }), nil
+	client := Attach(in, out, func() { once.Do(func() { in.Close(); process.Kill(); process.Wait() }) })
+	client.stderr = stderr
+	return client, nil
 }
 func HTTP(url, token string) *Client {
 	return &Client{url: url, token: token, http: &http.Client{Timeout: 2 * time.Minute}}
@@ -131,13 +172,47 @@ func (c *Client) exchange(ctx context.Context, v map[string]any, response bool) 
 		if strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
 			s := bufio.NewScanner(io.LimitReader(resp.Body, 16<<20))
 			s.Buffer(make([]byte, 65536), 8<<20)
+			var dataLines []string
+			eventType := ""
+			flushEvent := func() (json.RawMessage, bool, error) {
+				if len(dataLines) == 0 {
+					eventType = ""
+					return nil, false, nil
+				}
+				payload := strings.TrimSpace(strings.Join(dataLines, "\n"))
+				kind := eventType
+				dataLines = nil
+				eventType = ""
+				if payload == "" || payload == "[DONE]" || kind == "ping" {
+					return nil, false, nil
+				}
+				return decode([]byte(payload))
+			}
 			for s.Scan() {
-				if strings.HasPrefix(s.Text(), "data:") {
-					r, ok, e := decode([]byte(strings.TrimSpace(strings.TrimPrefix(s.Text(), "data:"))))
+				line := s.Text()
+				if line == "" {
+					r, ok, e := flushEvent()
 					if ok || e != nil {
 						return r, e
 					}
+					continue
 				}
+				if strings.HasPrefix(line, ":") {
+					continue
+				}
+				if after, found := strings.CutPrefix(line, "event:"); found {
+					eventType = strings.TrimSpace(after)
+					continue
+				}
+				if after, found := strings.CutPrefix(line, "data:"); found {
+					dataLines = append(dataLines, strings.TrimPrefix(after, " "))
+				}
+			}
+			if err := s.Err(); err != nil {
+				return nil, err
+			}
+			if r, ok, e := flushEvent(); ok || e != nil {
+				return r, e
 			}
 			return nil, fmt.Errorf("MCP stream ended without result")
 		}
@@ -152,6 +227,9 @@ func (c *Client) exchange(ctx context.Context, v map[string]any, response bool) 
 		return r, err
 	}
 	if _, err = c.input.Write(append(raw, '\n')); err != nil {
+		if detail := c.stderr.Summary(); detail != "" {
+			return nil, fmt.Errorf("%w (%s)", err, detail)
+		}
 		return nil, err
 	}
 	if !response {
@@ -173,6 +251,9 @@ func (c *Client) exchange(ctx context.Context, v map[string]any, response bool) 
 		err := c.scan.Err()
 		if err == nil {
 			err = io.ErrUnexpectedEOF
+		}
+		if detail := c.stderr.Summary(); detail != "" {
+			err = fmt.Errorf("%w (%s)", err, detail)
 		}
 		done <- result{nil, err}
 	}()

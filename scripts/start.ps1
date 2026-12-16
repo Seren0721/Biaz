@@ -115,7 +115,7 @@ if (-not $webStale) {
   foreach ($path in @('web\src', 'web\public')) {
     if (Test-AnyNewer (Join-Path $Root $path) $webIndex) { $webStale = $true }
   }
-  foreach ($path in @('web\index.html', 'web\package.json', 'web\package-lock.json', 'web\vite.config.ts', 'web\tsconfig.json')) {
+  foreach ($path in @('web\index.html', 'web\package.json', 'web\package-lock.json', 'web\vite.config.ts', 'web\tsconfig.json', 'internal\platform\provider-presets.json')) {
     if (Test-FileNewer (Join-Path $Root $path) $webIndex) { $webStale = $true }
   }
 }

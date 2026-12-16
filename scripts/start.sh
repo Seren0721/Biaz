@@ -114,7 +114,7 @@ if [ ! -f web/dist/index.html ]; then
 elif [ -n "$(find web/src web/public -type f -newer web/dist/index.html -print -quit 2>/dev/null || true)" ]; then
   WEB_STALE=1
 else
-  for file in web/index.html web/package.json web/package-lock.json web/vite.config.ts web/tsconfig.json; do
+  for file in web/index.html web/package.json web/package-lock.json web/vite.config.ts web/tsconfig.json internal/platform/provider-presets.json; do
     if [ -f "$file" ] && [ "$file" -nt web/dist/index.html ]; then
       WEB_STALE=1
       break

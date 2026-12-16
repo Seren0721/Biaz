@@ -328,12 +328,39 @@ func (m *Manager) Images(parent context.Context, remote bool) ([]SystemImage, er
 		if a.Compatible != b.Compatible {
 			return a.Compatible
 		}
+		if ta, tb := imageSuitabilityTier(a), imageSuitabilityTier(b); ta != tb {
+			return ta < tb
+		}
 		if a.API != b.API {
 			return a.API > b.API
+		}
+		if (a.Variant == "google_apis") != (b.Variant == "google_apis") {
+			return a.Variant == "google_apis"
 		}
 		return a.ID < b.ID
 	})
 	return result, nil
+}
+
+// imageSuitabilityTier ranks images that support both `adb root` and automatic
+// system CA bind-mounting (API 26–33 standard 4KB AOSP / Google APIs) ahead of
+// newer APEX-CA releases, experimental 16KB page-size kernels, and Play Store
+// production builds that refuse `adb root`.
+func imageSuitabilityTier(image SystemImage) int {
+	if strings.Contains(image.Variant, "playstore") {
+		return 4
+	}
+	if strings.Contains(image.Variant, "ps16k") {
+		return 3
+	}
+	standard := image.Variant == "google_apis" || image.Variant == "default"
+	if standard && image.API >= 26 && image.API <= 33 {
+		return 0
+	}
+	if standard {
+		return 1
+	}
+	return 2
 }
 
 func ValidateSDKOperation(op SDKOperation) error {

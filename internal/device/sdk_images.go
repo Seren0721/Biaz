@@ -91,8 +91,8 @@ func (m *Manager) loadRemoteImages(ctx context.Context, images map[string]System
 	if len(errors) > 0 {
 		detail += "；官方目录备用查询：" + strings.Join(errors, "；")
 	}
-	if len(detail) > 2800 {
-		detail = detail[:2800]
+	if runes := []rune(detail); len(runes) > 2800 {
+		detail = string(runes[:1000]) + " … " + string(runes[len(runes)-1800:])
 	}
 	return failure(502, fmt.Sprintf("未能取得适配 %s（%s）的官方系统镜像。SDK：%s。请检查 dl.google.com 的网络/代理与 SDK 日志。详情：%s", status.Host, status.ABI, status.Root, detail))
 }

@@ -1,8 +1,11 @@
 package device
 
 import (
+	"baiz/internal/host"
 	"context"
 	"fmt"
+	"os"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -162,7 +165,8 @@ func (m *Manager) Launch(parent context.Context, name string) (LaunchResult, err
 		m.mu.Unlock()
 		return LaunchResult{}, failure(503, "设备服务已关闭")
 	}
-	process, err := m.options.Launcher.Start(binary, "-avd", name)
+	launchArgs := emulatorLaunchArgs(runtime.GOOS, os.Getenv, name)
+	process, err := startLauncher(m.options.Launcher, m.emulatorEnv(), binary, launchArgs...)
 	if err != nil {
 		m.launches[name] = launchState{Error: err.Error()}
 		m.mu.Unlock()
@@ -174,6 +178,24 @@ func (m *Manager) Launch(parent context.Context, name string) (LaunchResult, err
 	go m.awaitLaunch(name, process)
 	return LaunchResult{Name: name, Status: "starting"}, nil
 }
+func emulatorLaunchArgs(goos string, getenv func(string) string, name string) []string {
+	args := []string{"-avd", name}
+	if goos == "linux" && strings.TrimSpace(getenv("DISPLAY")) == "" && strings.TrimSpace(getenv("WAYLAND_DISPLAY")) == "" {
+		args = append(args, "-no-window", "-no-audio", "-no-boot-anim")
+	}
+	return args
+}
+
+func (m *Manager) emulatorEnv() []string {
+	root := strings.TrimSpace(m.sdkRoot())
+	if root == "" {
+		return nil
+	}
+	env := host.SetEnv(os.Environ(), "ANDROID_HOME", root)
+	env = host.SetEnv(env, "ANDROID_SDK_ROOT", root)
+	return env
+}
+
 func (m *Manager) setLaunchResult(name string, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

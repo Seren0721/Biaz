@@ -81,6 +81,18 @@ func (l *Lab) Command(ctx context.Context, args ...string) ([]byte, error) {
 	return l.manager.options.Runner.Run(c, l.binary, append([]string{"-s", l.Serial}, args...)...)
 }
 
+func (l *Lab) commandOutput(ctx context.Context, limit int, args ...string) ([]byte, error) {
+	c, stop := context.WithTimeout(ctx, 3*time.Minute)
+	defer stop()
+	full := append([]string{"-s", l.Serial}, args...)
+	if runner, ok := l.manager.options.Runner.(interface {
+		RunOutput(context.Context, string, int, ...string) ([]byte, error)
+	}); ok {
+		return runner.RunOutput(c, l.binary, limit, full...)
+	}
+	return l.manager.options.Runner.Run(c, l.binary, full...)
+}
+
 // RootAvailable reports whether root commands can run on this device. Rooted
 // test emulators run adbd as uid 0 directly; a rooted physical device is
 // reached through su, which may show a superuser prompt. Grants are cached so

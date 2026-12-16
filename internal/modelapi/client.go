@@ -535,15 +535,33 @@ func anthropicRequest(chat map[string]any, definitions []tool) (map[string]any, 
 	return body, nil
 }
 
+func cloneMap(in map[string]any) map[string]any {
+	out := make(map[string]any, len(in)+2)
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func (c *Client) applyAnthropicCaching(body map[string]any) {
+	// Native Anthropic requires an explicit cache opt-in. Compatible GLM
+	// endpoints use automatic caching; do not send vendor-specific switches
+	// to unknown servers just because they accept the Messages protocol.
+	if endpoint, err := url.Parse(c.Config.BaseURL); err == nil && strings.EqualFold(endpoint.Hostname(), "api.anthropic.com") {
+		body["cache_control"] = map[string]any{"type": "ephemeral"}
+	}
+}
+
 func (c *Client) Respond(ctx context.Context, request map[string]any) (map[string]any, error) {
 	format := Format(c.Config.Format)
 	if !ValidFormat(format) {
 		return nil, fmt.Errorf("未知模型 API 协议")
 	}
 	if format == Responses {
-		request["stream"] = false
-		request["model"] = c.Config.Model
-		result, err := c.request(ctx, "POST", "/responses", request)
+		body := cloneMap(request)
+		body["stream"] = false
+		body["model"] = c.Config.Model
+		result, err := c.request(ctx, "POST", "/responses", body)
 		return responsesWithoutReasoningText(result), err
 	}
 	definitions, e := requestTools(request)
@@ -560,12 +578,7 @@ func (c *Client) Respond(ctx context.Context, request map[string]any) (map[strin
 		if e != nil {
 			return nil, e
 		}
-		// Native Anthropic requires an explicit cache opt-in. Compatible GLM
-		// endpoints use automatic caching; do not send vendor-specific switches
-		// to unknown servers just because they accept the Messages protocol.
-		if endpoint, err := url.Parse(c.Config.BaseURL); err == nil && strings.EqualFold(endpoint.Hostname(), "api.anthropic.com") {
-			body["cache_control"] = map[string]any{"type": "ephemeral"}
-		}
+		c.applyAnthropicCaching(body)
 		path = "/messages"
 	}
 	upstream, e := c.request(ctx, "POST", path, body)

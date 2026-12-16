@@ -9,9 +9,26 @@ import (
 
 type environmentRunner struct {
 	mode, owner, forward string
+	connectivityShort    string
+	connectivityShortErr error
+	connectivityFull     string
+	connectivityFullErr  error
+	runOutputLimit       int
 	calls                []string
 	defaultDetail        bool
 }
+
+const sampleIdleConnectivityShort = `Active default network: 100
+
+Current Networks:
+  NetworkAgentInfo{network{100} handle{432902426637} ni{[type: WIFI[], state: CONNECTED/CONNECTED, extra: "Office VPN"]} nc{[ Transports: WIFI Capabilities: NOT_METERED&INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VPN&VALIDATED&FOREGROUND Specifier: <"Office VPN"> ]}}
+    Requests:
+      NetworkRequest [ REQUEST id=1, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED ] ]
+    Lingered:
+
+Network Requests:
+  NetworkRequest [ LISTEN id=15, [ Transports: VPN Capabilities: NOT_RESTRICTED&TRUSTED&NOT_VCN_MANAGED Uid: 10123 ] ]
+`
 
 func (r *environmentRunner) Run(_ context.Context, _ string, args ...string) ([]byte, error) {
 	key := strings.Join(args[2:], " ")
@@ -21,8 +38,22 @@ func (r *environmentRunner) Run(_ context.Context, _ string, args ...string) ([]
 		return []byte("0"), nil
 	case key == "shell dumpsys vpn_management":
 		return []byte("VPNs:\n  0: " + r.owner + "\n"), nil
+	case key == "shell dumpsys connectivity --short":
+		if r.connectivityShortErr != nil {
+			return []byte(r.connectivityShort), r.connectivityShortErr
+		}
+		if r.connectivityShort != "" {
+			return []byte(r.connectivityShort), nil
+		}
+		return []byte(sampleIdleConnectivityShort), nil
 	case key == "shell dumpsys connectivity":
-		return []byte("No active networks"), nil
+		if r.connectivityFullErr != nil {
+			return []byte(r.connectivityFull), r.connectivityFullErr
+		}
+		if r.connectivityFull != "" {
+			return []byte(r.connectivityFull), nil
+		}
+		return []byte(sampleIdleConnectivityShort), nil
 	case strings.Contains(key, "appops get"):
 		if r.mode == "default" {
 			if r.defaultDetail {
@@ -178,4 +209,135 @@ func TestLabRootSharesExistingSerialLease(t *testing.T) {
 	if runner.roots != 1 || runner.unroots != 1 {
 		t.Fatal("Lab root/unroot did not roundtrip", runner.roots, runner.unroots)
 	}
+}
+
+type boundedEnvironmentRunner struct {
+	*environmentRunner
+}
+
+func (r *boundedEnvironmentRunner) RunOutput(ctx context.Context, binary string, limit int, args ...string) ([]byte, error) {
+	r.runOutputLimit = limit
+	return r.Run(ctx, binary, args...)
+}
+
+func TestLegacyVPNCheckIgnoresSystemRequestsAndHistoricalLogs(t *testing.T) {
+	cases := []struct {
+		name string
+		dump string
+	}{
+		{
+			name: "systemui_listen_and_event_log",
+			dump: sampleIdleConnectivityShort + `
+Network Offers:
+  NetworkOffer [ Score(0) Caps [ Transports: VPN Capabilities: INTERNET ] ]
+
+Event Log:
+  12-16 09:00:00.000 - [type: VPN[], state: DISCONNECTED] Transports: VPN
+`,
+		},
+		{
+			name: "empty_current_networks_with_vpn_listener",
+			dump: "Active default network: none\n\nCurrent Networks:\n\nNetwork Requests:\n  NetworkRequest [ LISTEN id=9, [ Transports: VPN Capabilities: NOT_RESTRICTED ] ]\n",
+		},
+		{
+			name: "nested_requests_and_validation_logs_under_wifi",
+			dump: `Current Networks:
+  NetworkAgentInfo{network{100} ni{[type: WIFI[], state: CONNECTED/CONNECTED]} nc{[ Transports: WIFI Capabilities: INTERNET&NOT_VPN ]}}
+    Requests:
+      NetworkRequest [ LISTEN id=15, [ Transports: VPN Capabilities: NOT_RESTRICTED ] ]
+    Validation logs:
+      12-16 09:00:00 - prev Transports: VPN type: VPN
+Network Requests:
+  NetworkRequest [ LISTEN id=16, [ Transports: VPN ] ]
+`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &boundedEnvironmentRunner{&environmentRunner{mode: "default", owner: "[Legacy VPN]", connectivityShort: tc.dump}}
+			l := &Lab{manager: &Manager{options: Options{Runner: r}}, Serial: "emulator-5554", Emulator: true, binary: "fake-adb"}
+			lease, err := l.PlanVPNPermission(context.Background())
+			if err != nil || lease == nil || lease.Original != "default" {
+				t.Fatalf("expected idle Legacy VPN to pass, got lease=%+v err=%v", lease, err)
+			}
+			if r.runOutputLimit != 2<<20 {
+				t.Fatalf("expected 2MiB RunOutput limit, got %d", r.runOutputLimit)
+			}
+		})
+	}
+}
+
+func TestLegacyVPNCheckBlocksActiveVPNNetworks(t *testing.T) {
+	cases := []struct {
+		name string
+		dump string
+	}{
+		{
+			name: "transport_vpn",
+			dump: "Current Networks:\n  NetworkAgentInfo{network{102} nc{[ Transports: VPN Capabilities: INTERNET ]}}\n",
+		},
+		{
+			name: "combined_wifi_vpn_transport",
+			dump: "Current Networks:\n  NetworkAgentInfo{network{102} nc{[ Transports: WIFI|VPN Capabilities: INTERNET ]}}\n",
+		},
+		{
+			name: "legacy_type_vpn",
+			dump: "Current Networks:\n  NetworkAgentInfo{network{102} ni{[type: VPN[], state: CONNECTED/CONNECTED]}}\n",
+		},
+		{
+			name: "android12_short_ni_vpn",
+			dump: "Current Networks:\n  NetworkAgentInfo{network{102} ni{VPN CONNECTED extra: \"\"}}\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &environmentRunner{mode: "default", owner: "[Legacy VPN]", connectivityShort: tc.dump}
+			l := environmentLab(r)
+			if _, err := l.PlanVPNPermission(context.Background()); err == nil || !strings.Contains(err.Error(), "活跃 VPN") {
+				t.Fatalf("expected active VPN to be rejected, got err=%v", err)
+			}
+			for _, call := range r.calls {
+				if strings.Contains(call, "appops set") {
+					t.Fatalf("appops mutated despite active VPN: %s", call)
+				}
+			}
+		})
+	}
+}
+
+func TestLegacyVPNCheckFallsBackAndFailsClosed(t *testing.T) {
+	t.Run("fallback_when_short_unsupported", func(t *testing.T) {
+		r := &environmentRunner{
+			mode:              "default",
+			owner:             "[Legacy VPN]",
+			connectivityShort: "Unknown option: --short",
+			connectivityFull:  sampleIdleConnectivityShort,
+		}
+		lease, err := environmentLab(r).PlanVPNPermission(context.Background())
+		if err != nil || lease == nil {
+			t.Fatalf("expected fallback to full dumpsys connectivity to pass, got lease=%+v err=%v", lease, err)
+		}
+	})
+	t.Run("fail_closed_when_current_networks_missing", func(t *testing.T) {
+		r := &environmentRunner{
+			mode:              "default",
+			owner:             "[Legacy VPN]",
+			connectivityShort: "truncated tail without header",
+			connectivityFull:  "truncated tail without header",
+		}
+		if _, err := environmentLab(r).PlanVPNPermission(context.Background()); err == nil || !strings.Contains(err.Error(), "无法核对当前网络连接") {
+			t.Fatalf("expected fail-closed error when Current Networks header missing, got %v", err)
+		}
+	})
+	t.Run("fail_closed_when_command_errors", func(t *testing.T) {
+		r := &environmentRunner{
+			mode:                 "default",
+			owner:                "[Legacy VPN]",
+			connectivityShortErr: fmt.Errorf("adb failed"),
+			connectivityFullErr:  fmt.Errorf("adb failed"),
+		}
+		if _, err := environmentLab(r).PlanVPNPermission(context.Background()); err == nil || !strings.Contains(err.Error(), "无法核对当前网络连接") {
+			t.Fatalf("expected fail-closed error when dumpsys fails, got %v", err)
+		}
+	})
 }

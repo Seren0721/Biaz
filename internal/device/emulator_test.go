@@ -52,6 +52,7 @@ func TestAVDNameAndExistenceValidation(t *testing.T) {
 	}
 }
 func TestAVDExplicitLaunchOnlyOnceAndObserveOnline(t *testing.T) {
+	t.Setenv("DISPLAY", ":0")
 	m, runner, registry, launcher := setup(t)
 	runner.setConnected(false)
 	var wg sync.WaitGroup
@@ -142,5 +143,77 @@ func TestBoundedOutputRetainsTailAndReportsFullWrite(t *testing.T) {
 	buffer.Write([]byte("9"))
 	if got := string(buffer.Bytes()); got != "56789" {
 		t.Fatal("wrong diagnostic tail", got)
+	}
+}
+
+type envRecordingLauncher struct {
+	fakeLauncher
+	envs [][]string
+}
+
+func (l *envRecordingLauncher) StartEnv(env []string, binary string, args ...string) (Process, error) {
+	l.mu.Lock()
+	l.envs = append(l.envs, append([]string{}, env...))
+	l.mu.Unlock()
+	return l.Start(binary, args...)
+}
+
+func TestAVDLaunchHeadlessLinuxAndSDKEnvPropagation(t *testing.T) {
+	noDisplay := func(string) string { return "" }
+	x11Display := func(key string) string {
+		if key == "DISPLAY" {
+			return ":0"
+		}
+		return ""
+	}
+	waylandDisplay := func(key string) string {
+		if key == "WAYLAND_DISPLAY" {
+			return "wayland-0"
+		}
+		return ""
+	}
+	if got := strings.Join(emulatorLaunchArgs("linux", noDisplay, "Baiz_Android_33"), " "); got != "-avd Baiz_Android_33 -no-window -no-audio -no-boot-anim" {
+		t.Fatalf("expected headless flags on display-less Linux, got %q", got)
+	}
+	for _, tc := range []struct {
+		goos   string
+		getenv func(string) string
+	}{
+		{"linux", x11Display},
+		{"linux", waylandDisplay},
+		{"darwin", noDisplay},
+		{"windows", noDisplay},
+	} {
+		if got := strings.Join(emulatorLaunchArgs(tc.goos, tc.getenv, "Baiz_Android_33"), " "); got != "-avd Baiz_Android_33" {
+			t.Fatalf("unexpected headless flags for %s: %q", tc.goos, got)
+		}
+	}
+
+	registry := &memoryRegistry{}
+	runner := newFakeRunner()
+	runner.setConnected(false)
+	launcher := &envRecordingLauncher{}
+	sdkDir := t.TempDir()
+	m := NewManager(registry, Options{
+		SDKRoot:        sdkDir,
+		Runner:         runner,
+		Launcher:       launcher,
+		Resolver:       func(tool, configured string) (string, error) { return "fake-" + tool, nil },
+		CommandTimeout: 100 * time.Millisecond,
+		PollInterval:   time.Millisecond,
+		LaunchTimeout:  200 * time.Millisecond,
+	})
+	defer m.Close()
+	if _, err := m.Launch(context.Background(), "demo-avd"); err != nil {
+		t.Fatal(err)
+	}
+	launcher.mu.Lock()
+	defer launcher.mu.Unlock()
+	if len(launcher.envs) != 1 {
+		t.Fatalf("expected StartEnv called once, got %d", len(launcher.envs))
+	}
+	joined := "\n" + strings.Join(launcher.envs[0], "\n") + "\n"
+	if !strings.Contains(joined, "\nANDROID_HOME="+sdkDir+"\n") || !strings.Contains(joined, "\nANDROID_SDK_ROOT="+sdkDir+"\n") {
+		t.Fatalf("expected ANDROID_HOME and ANDROID_SDK_ROOT=%s in launcher env", sdkDir)
 	}
 }

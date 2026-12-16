@@ -39,3 +39,39 @@ func TestDeviceExecRunnerReturnsDiagnosticsOnFailure(t *testing.T) {
 		t.Fatalf("failure lost diagnostic: %q, %v", out, err)
 	}
 }
+
+func TestDiagnosticPreservesTailFatalReasonAndValidUTF8(t *testing.T) {
+	banner := "INFO | Android emulator version 37.3.10.0 " + strings.Repeat("INFO | Checking system compatibility：正常检查中 ", 40)
+	fatal := "FATAL | KVM permission denied: /dev/kvm 无法访问"
+	summary := diagnostic([]byte(banner + "\n" + fatal))
+	if !strings.Contains(summary, "Android emulator version 37.3.10.0") {
+		t.Fatalf("expected opening context preserved, got %q", summary)
+	}
+	if !strings.Contains(summary, fatal) {
+		t.Fatalf("expected trailing fatal error preserved, got %q", summary)
+	}
+	if strings.ContainsRune(summary, '\uFFFD') {
+		t.Fatalf("expected UTF-8 runes not split mid-character, got %q", summary)
+	}
+}
+
+func TestFormatEmulatorExitErrorDiagnosesLinuxHeadlessKVMAndPS16K(t *testing.T) {
+	issue2Log := "INFO | Android emulator version 37.3.10.0 (build_id 16970787) (CL:N/A) " +
+		"INFO | Found systemPath /opt/Biaz/Android/Sdk/system-images/android-35/google_apis_ps16k/x86_64/ " +
+		"WARNING | Your GPU drivers may have a bug. Switching to software rendering. " +
+		"INFO | emuglConfig_init: vulkan_mode_selected:lavapipe gles_mode_selected:swangle " +
+		"WARNING | Feature QuickbootFileBacked is disabled\n" +
+		"qt.qpa.xcb: could not connect to display"
+	err := formatEmulatorExitError(os.ErrClosed, []byte(issue2Log), "linux", "amd64", func() error { return os.ErrNotExist })
+	msg := err.Error()
+	for _, expected := range []string{
+		"未检测到 /dev/kvm",
+		"图形界面或 Linux 系统依赖库初始化失败",
+		"16KB 页大小实验镜像（ps16k）",
+		"qt.qpa.xcb: could not connect to display",
+	} {
+		if !strings.Contains(msg, expected) {
+			t.Fatalf("expected %q in formatted error, got %q", expected, msg)
+		}
+	}
+}

@@ -247,3 +247,52 @@ func TestVerifiedEmulatorGatewayRetainsOriginalScopeAndHost(t *testing.T) {
 		t.Fatal("original scoped authority lost", saved)
 	}
 }
+
+func TestDeviceRelayMITMPreservesResponseAfterClientHalfClose(t *testing.T) {
+	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(60 * time.Millisecond)
+		io.WriteString(w, "delayed-mitm-body")
+	}))
+	defer origin.Close()
+	u, _ := url.Parse(origin.URL)
+	d, err := StartDevice(Config{
+		Context:   context.Background(),
+		Allow:     func(target *url.URL) bool { return target.Host == u.Host },
+		Transport: origin.Client().Transport.(*http.Transport),
+		Save:      func(Exchange) error { return nil },
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	d.MITM.Store(true)
+	rawConn, err := net.Dial("tcp", d.Addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rawConn.Close()
+	rawConn.SetDeadline(time.Now().Add(3 * time.Second))
+	host, port, _ := net.SplitHostPort(u.Host)
+	fmt.Fprintf(rawConn, "BAIZ-TCP %s %s %s\n", d.Token, host, port)
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM([]byte(d.CA()))
+	tlsConn := tls.Client(rawConn, &tls.Config{ServerName: host, RootCAs: pool, MinVersion: tls.VersionTLS12})
+	if err = tlsConn.Handshake(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = fmt.Fprintf(tlsConn, "GET /half-close HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", u.Host); err != nil {
+		t.Fatal(err)
+	}
+	if err = tlsConn.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(tlsConn), nil)
+	if err != nil {
+		t.Fatalf("expected full MITM response after client half-close, got %v", err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil || string(body) != "delayed-mitm-body" {
+		t.Fatalf("unexpected response body=%q err=%v", body, err)
+	}
+}

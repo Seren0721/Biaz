@@ -78,7 +78,17 @@ def main():
                         return request("/healthz")["status"] == "ok"
                     except (OSError, KeyError):
                         return False
-                wait_for(healthy, "server startup", timeout=10)
+                try:
+                    wait_for(healthy, "server startup", timeout=10)
+                except BaseException:
+                    if process.poll() is None:
+                        process.terminate()
+                        try:
+                            process.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait(timeout=5)
+                    raise
                 return process
 
             try:
@@ -217,10 +227,7 @@ def main():
                 request('/api/tasks', {**other_body, 'name': '编辑后继续创建任务'}, expected=201)
                 request('/api/projects/' + other_project['id'], {}, method='DELETE')
 
-                first_seed = request("/api/demo", {})
-                seeded = request("/api/demo", {})
-                assert {p["id"] for p in first_seed["projects"]} == {p["id"] for p in seeded["projects"]}
-                assert {t["id"] for t in first_seed["tasks"]} == {t["id"] for t in seeded["tasks"]}
+                request("/api/demo", {}, expected=404)
 
                 server.terminate()
                 server.wait(timeout=8)

@@ -60,4 +60,13 @@ describe('traffic audit',()=>{
   resolveOld({ok:true,json:async()=>({entries:[entry],captures:[],total:1,requests:1,failed:0})} as Response)
   await waitFor(()=>expect(screen.queryByTitle(entry.url)).not.toBeInTheDocument())
  })
+
+ it('renders packet diagnostics with empty or bare IPv6 URLs without crashing',async()=>{
+  const packetEntry:TrafficEntry={...entry,id:'flow-ipv6',source:'device_packet',payload_kind:'diagnostic',method:'PACKET',url:'packet://fd77::2/',host:'fd77::2',path:'/',scheme:'packet',state:'unsupported_ipv6'}
+  const packetDetail:TrafficDetail={...detail,...packetEntry,url:''}
+  vi.stubGlobal('fetch',vi.fn(async(path:string)=>({ok:true,json:async()=>path.startsWith('/api/traffic/flow-ipv6?')?packetDetail:{entries:[packetEntry],captures:[],total:1,requests:1,failed:0,limit:100,offset:0,body_limit:2097152}} as Response)))
+  render(<TrafficPage projectId="p" taskId="t" tasks={[]}/>)
+  expect(await screen.findByText('URL 参数（0）')).toBeInTheDocument()
+  expect(plaintextReport(packetDetail)).toContain('PACKET /')
+ })
 })

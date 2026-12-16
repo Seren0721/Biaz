@@ -524,13 +524,19 @@ func (d *runtimeDevice) setup() error {
 		}
 		raw, _ := json.Marshal(v)
 		destination := "device"
+		urlAuthority := "device"
 		if ip, ok := v["ip"].(string); ok && net.ParseIP(ip) != nil {
 			destination = ip
+			urlAuthority = ip
+			if strings.Contains(ip, ":") {
+				urlAuthority = "[" + ip + "]"
+			}
 		}
 		if p, ok := v["port"].(float64); ok && p > 0 && p <= 65535 {
 			destination = net.JoinHostPort(destination, fmt.Sprint(int(p)))
+			urlAuthority = destination
 		}
-		_ = d.capture.config.Save(traffic.Exchange{ID: id("flow"), Source: "device_packet", StartedAt: now(), Method: "PACKET", URL: "packet://" + destination + "/", Host: destination, Path: "/", State: fmt.Sprint(v["state"]), ContentType: "application/json", Request: traffic.Message{Body: raw, Bytes: int64(len(raw)), ReadComplete: true}})
+		_ = d.capture.config.Save(traffic.Exchange{ID: id("flow"), Source: "device_packet", StartedAt: now(), Method: "PACKET", URL: "packet://" + urlAuthority + "/", Host: destination, Path: "/", State: fmt.Sprint(v["state"]), ContentType: "application/json", Request: traffic.Message{Body: raw, Bytes: int64(len(raw)), ReadComplete: true}})
 	})
 	if e != nil {
 		return e
