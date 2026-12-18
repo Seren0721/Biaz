@@ -34,8 +34,57 @@ type Document struct {
 	Blocks          []Block
 }
 
+func isASCIIAlnum(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
 func inline(s string) string {
-	return strings.NewReplacer("\\", "\\\\", "`", "\\`", "*", "\\*", "_", "\\_", "[", "\\[", "]", "\\]", "<", "&lt;", ">", "&gt;", "#", "\\#").Replace(s)
+	var b strings.Builder
+	b.Grow(len(s) + 16)
+	inURL := false
+	for i := 0; i < len(s); i++ {
+		if !inURL && (strings.HasPrefix(s[i:], "http://") || strings.HasPrefix(s[i:], "https://")) {
+			inURL = true
+		} else if inURL {
+			c := s[i]
+			if c <= ' ' || c == ')' || c == ']' || c == '>' || c == '"' || c == '\'' || c == '`' || c == '|' || c >= 0x80 {
+				inURL = false
+			}
+		}
+		switch s[i] {
+		case '\\':
+			b.WriteString("\\\\")
+		case '`':
+			b.WriteString("\\`")
+		case '*':
+			b.WriteString("\\*")
+		case '_':
+			// CommonMark/GFM never parses intraword underscores as emphasis,
+			// and escaping '_' inside bare URLs breaks GFM autolinks into '%5C_'.
+			if inURL || (i > 0 && i+1 < len(s) && isASCIIAlnum(s[i-1]) && isASCIIAlnum(s[i+1])) {
+				b.WriteByte('_')
+			} else {
+				b.WriteString("\\_")
+			}
+		case '[':
+			b.WriteString("\\[")
+		case ']':
+			b.WriteString("\\]")
+		case '<':
+			b.WriteString("&lt;")
+		case '>':
+			b.WriteString("&gt;")
+		case '#':
+			if inURL {
+				b.WriteByte('#')
+			} else {
+				b.WriteString("\\#")
+			}
+		default:
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String()
 }
 func Markdown(doc Document) []byte {
 	var b strings.Builder

@@ -215,8 +215,8 @@ func (rt *RuntimeIntegration) generateFinalReport(ctx context.Context, taskID, r
 	if err != nil {
 		return err
 	}
-	if t.Status != "completed" {
-		return conflict("任务尚未完成，请在验证收尾后生成正式报告")
+	if t.Status != "completed" && t.Status != "blocked" {
+		return conflict("任务完成或进入阻塞终态后才能生成正式报告")
 	}
 	if t.Mode != "native" {
 		return bad("正式报告导出仅用于真实执行任务")
@@ -750,8 +750,8 @@ func (rt *RuntimeIntegration) registerReportGeneration(mux *http.ServeMux) {
 			respond(w, 200, nil, err)
 			return
 		}
-		if t.Mode != "native" || t.Status != "completed" {
-			respond(w, 409, nil, conflict("任务完成后才能生成正式报告"))
+		if t.Mode != "native" || (t.Status != "completed" && t.Status != "blocked") {
+			respond(w, 409, nil, conflict("任务完成或进入阻塞终态后才能生成正式报告"))
 			return
 		}
 		rt.mu.Lock()

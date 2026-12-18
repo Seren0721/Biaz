@@ -485,7 +485,7 @@ func (rt *RuntimeIntegration) execute(ctx context.Context, t Task, q QueueEntry,
 		spec.ThreadID = run.ThreadID
 		spec.Prompt = runtimeBootstrapPrompt(q.Module) + currentGoalRevisionPrompt(t)
 		if preparationProblem != nil {
-			spec.Prompt += "\n宿主设备准备反馈：" + truncateText(preparationProblem.Error(), 1800) + "。先device_status核对；仅使用实际可用的能力修正配置或分析材料，不能假定采集/Hook已成功，不能争抢其他任务设备、重复安装CA、重启Root或伪造结果。可修复用受控工具处理，缺人工/环境条件如实blocked并给出解除条件。"
+			spec.Prompt += "\n宿主设备准备反馈：" + truncateText(preparationProblem.Error(), 1800) + "。先device_status核对一次；宿主已完成确定性环境预检，禁止循环重试底层ADB连接、重启Root、重复安装CA或手工拉起frida-server浪费回合；仅使用实际已就绪能力分析现有材料，依赖缺失设备能力的动态步骤直接如实记录blocked并给出解除条件。"
 		}
 		if captureNote != "" {
 			spec.Prompt += captureNote
@@ -820,8 +820,12 @@ func (rt *RuntimeIntegration) RegisterRoutes(mux *http.ServeMux) {
 		}
 		reply(w, 200, checkVersions(r.Context(), rt.refreshToolchain()))
 	})
+	mux.HandleFunc("GET /api/tasks/{id}/preflight", func(w http.ResponseWriter, r *http.Request) {
+		v, e := rt.TaskPreflight(r.Context(), r.PathValue("id"))
+		respond(w, 200, v, e)
+	})
 	mux.HandleFunc("GET /api/runtime/status", func(w http.ResponseWriter, r *http.Request) {
-		reply(w, 200, map[string]any{"available": true, "version": "Baiz/0.1.0", "error": "", "protocol": "native Go agent / direct provider", "sandbox": "task policy (no OS sandbox)", "data_directory": rt.store.Root, "report_export": true, "report_summary": true, "open_result_directory": true, "open_task_directory": true, "task_sample_info": true, "tool_discovery": true, "task_memory": true, "evidence_archive": true, "side_questions": true, "finding_retests": true, "model_calls": true, "task_queue_plans": true, "task_guard_policy": true, "unified_tool_guard": true})
+		reply(w, 200, map[string]any{"available": true, "version": "Baiz/0.1.0", "error": "", "protocol": "native Go agent / direct provider", "sandbox": "task policy (no OS sandbox)", "data_directory": rt.store.Root, "report_export": true, "report_summary": true, "open_result_directory": true, "open_task_directory": true, "task_sample_info": true, "tool_discovery": true, "task_memory": true, "evidence_archive": true, "side_questions": true, "finding_retests": true, "model_calls": true, "task_queue_plans": true, "task_guard_policy": true, "unified_tool_guard": true, "task_preflight": true})
 	})
 	mux.HandleFunc("GET /api/runtime/runs", func(w http.ResponseWriter, r *http.Request) {
 		var out = []RuntimeRun{}

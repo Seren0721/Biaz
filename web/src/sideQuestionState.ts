@@ -1,4 +1,14 @@
 export type SideQuestion={id:string;request_id?:string;question:string;answer:string;status:string;phase?:string;revision?:number;error?:string;snapshot_at:string;started_at?:string;ended_at?:string;updated_at?:string;usage?:{total_tokens:number}}
+export function createRequestId():string{
+ if(typeof crypto!=='undefined'&&typeof crypto.randomUUID==='function'){
+  try{return crypto.randomUUID()}catch{/* fall back for non-secure HTTP contexts */}
+ }
+ if(typeof crypto!=='undefined'&&typeof crypto.getRandomValues==='function'){
+  const bytes=new Uint8Array(16);crypto.getRandomValues(bytes)
+  return 'req_'+Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('')
+ }
+ return `req_${Date.now().toString(36)}_${Math.random().toString(36).slice(2,10)}`
+}
 export const questionActive=(q:SideQuestion)=>q.status==='running'||q.status==='submitting'
 export function questionStatus(q:SideQuestion){
  if(q.status==='submitting')return '正在提交问题'

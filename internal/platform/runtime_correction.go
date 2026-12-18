@@ -72,18 +72,30 @@ func (rt *RuntimeIntegration) processRuntimeResult(ctx context.Context, t Task, 
 	if len(result.TrafficIDs) > 50 {
 		return result, &runtimeResultProblem{"report_references", fmt.Errorf("报告流量引用超过50条，只保留与结论相关的真实ID"), true}
 	}
+	var missingTraffic, nonPlaintextTraffic []string
 	for _, ref := range result.TrafficIDs {
 		detail, e := rt.store.trafficDetail(t.ProjectID, t.ID, ref)
 		if e != nil {
 			var problem *Error
 			if errors.As(e, &problem) && problem.Status < 500 || errors.Is(e, errNotFound) {
-				return result, &runtimeResultProblem{"report_references", fmt.Errorf("流量%s不存在或不属于本任务；用traffic_list/get核对并修正引用", ref), true}
+				missingTraffic = append(missingTraffic, ref)
+				continue
 			}
 			return result, e
 		}
 		if detail.PayloadKind != "http_plaintext" {
-			return result, &runtimeResultProblem{"report_references", fmt.Errorf("流量%s不是完整HTTP明文；不能用密文/Hook事件替代报文，修正traffic_ids", ref), true}
+			nonPlaintextTraffic = append(nonPlaintextTraffic, ref)
 		}
+	}
+	if len(missingTraffic) > 0 || len(nonPlaintextTraffic) > 0 {
+		parts := []string{}
+		if len(missingTraffic) > 0 {
+			parts = append(parts, fmt.Sprintf("流量%s不存在或不属于本任务；用traffic_list/get核对并修正引用", strings.Join(missingTraffic, "、")))
+		}
+		if len(nonPlaintextTraffic) > 0 {
+			parts = append(parts, fmt.Sprintf("流量%s不是完整HTTP明文；不能用密文/Hook事件替代报文，修正traffic_ids", strings.Join(nonPlaintextTraffic, "、")))
+		}
+		return result, &runtimeResultProblem{"report_references", errors.New(strings.Join(parts, "；")), true}
 	}
 	if q.Module == validationModule && !platformValidation {
 		err = rt.store.transaction(func(tx *sql.Tx) error {
@@ -107,7 +119,11 @@ func (rt *RuntimeIntegration) processRuntimeResult(ctx context.Context, t Task, 
 }
 
 func runtimeCorrectionPrompt(c RuntimeCorrection) string {
-	return fmt.Sprintf("宿主环节纠错（%d/%d，复用当前线程）：阶段%s未通过。具体错误：%s。\n原始结果：%s；完整反馈：%s。先读当前task-goal.md和宿主状态，只修正本阶段。validation候选先validation_status核对，仅处理未完成项；保留已复现/已确认结果，工具动作先查状态和原回执，不盲目重放结果未知的写入。情报沿用相同批次/request_id，不丢弃待处理原文。引用错误只修引用，不重跑设备、抓包或目标。证据缺失只补实际缺失的观察；人工/环境条件不可用如实blocked并说明解除条件。最后返回完整JSON及当前goal_review，不能为通过校验编造证据或改写目标。", c.Attempt, maxRuntimeCorrections, correctionStageLabel(c.Stage), truncateText(c.Error, 1800), c.SourcePath, c.FeedbackPath)
+	fastHint := ""
+	if c.Stage == "report_references" || c.Stage == "result_classification" || c.Stage == "intel_record" {
+		fastHint = "上一轮输出已在当前会话消息中且报错字段已全部列出，无需重复读取原始结果文件或重做已完成探测，直接一次性修正全部报错项并返回JSON。"
+	}
+	return fmt.Sprintf("宿主环节纠错（%d/%d，复用当前线程）：阶段%s未通过。具体错误：%s。\n原始结果：%s；完整反馈：%s。%s先读当前task-goal.md和宿主状态，只修正本阶段。validation候选先validation_status核对，仅处理未完成项；保留已复现/已确认结果，工具动作先查状态和原回执，不盲目重放结果未知的写入。情报沿用相同批次/request_id，不丢弃待处理原文。引用错误只修引用，不重跑设备、抓包或目标。证据缺失只补实际缺失的观察；人工/环境条件不可用如实blocked并说明解除条件。最后返回完整JSON及当前goal_review，不能为通过校验编造证据或改写目标。", c.Attempt, maxRuntimeCorrections, correctionStageLabel(c.Stage), truncateText(c.Error, 1800), c.SourcePath, c.FeedbackPath, fastHint)
 }
 
 func correctionFingerprint(result string, problem error, t Task) string {

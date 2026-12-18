@@ -334,16 +334,35 @@ func run(ctx context.Context, s Spec, cb Callbacks, g *team) (output string, err
 			return "", err
 		}
 		messageID := contract.ID("message")
+		var pendingDelta strings.Builder
+		var lastDeltaCommit time.Time
+		flushDelta := func() error {
+			if pendingDelta.Len() == 0 {
+				return nil
+			}
+			chunk := pendingDelta.String()
+			pendingDelta.Reset()
+			lastDeltaCommit = time.Now()
+			return db.Commit(&e.state, "message.delta", map[string]any{"request_id": requestID, "message_id": messageID, "text": chunk})
+		}
 		response, callErr := e.requestModel(ctx, requestID, contract.Request{System: requestSystem, Messages: requestMessages(), Tools: defs, MaxOutput: requestOutput}, func(delta string) error {
 			e.touch()
-			if err := db.Commit(&e.state, "message.delta", map[string]any{"request_id": requestID, "message_id": messageID, "text": delta}); err != nil {
-				return err
+			if delta != "" {
+				pendingDelta.WriteString(delta)
+				if lastDeltaCommit.IsZero() || pendingDelta.Len() >= 256 || time.Since(lastDeltaCommit) >= 120*time.Millisecond {
+					if err := flushDelta(); err != nil {
+						return err
+					}
+				}
 			}
 			if cb.Message != nil {
 				return cb.Message(MessageObservation{ThreadID: e.state.ID, TurnID: e.state.TurnID, ItemID: messageID, Text: delta})
 			}
 			return nil
 		})
+		if flushErr := flushDelta(); flushErr != nil && callErr == nil {
+			callErr = flushErr
+		}
 		if callErr != nil {
 			if ctx.Err() != nil {
 				return "", ctx.Err()

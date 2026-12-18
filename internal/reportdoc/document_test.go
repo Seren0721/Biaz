@@ -121,6 +121,28 @@ func TestMarkdownPreservesValuesWithoutCreatingInjectedImages(t *testing.T) {
 	}
 }
 
+func TestMarkdownPreservesUnderscoresInURLsAndIdentifiers(t *testing.T) {
+	doc := Document{
+		Title: "链接回归",
+		Blocks: []Block{
+			{Kind: "paragraph", Text: "访问 http://127.0.0.1:57581/route_33f250/case/plain_control/p.html#frag_1 核对 intel_003ae458，保留 _italic_ 转义。"},
+		},
+	}
+	raw := string(Markdown(doc))
+	if !strings.Contains(raw, "http://127.0.0.1:57581/route_33f250/case/plain_control/p.html#frag_1") {
+		t.Fatalf("URL underscores or fragment were mangled: %s", raw)
+	}
+	if !strings.Contains(raw, "intel_003ae458") {
+		t.Fatalf("intraword identifier underscore was escaped: %s", raw)
+	}
+	if strings.Contains(raw, `route\_33f250`) || strings.Contains(raw, `plain\_control`) {
+		t.Fatalf("found backslash-escaped URL underscore: %s", raw)
+	}
+	if !strings.Contains(raw, `\_italic\_`) {
+		t.Fatalf("expected word-boundary underscore emphasis still escaped: %s", raw)
+	}
+}
+
 func TestMarkdownTableEscapesCellsAndPadsRaggedRows(t *testing.T) {
 	raw := string(Markdown(Document{Title: "表格", Blocks: []Block{{Kind: "table", Rows: [][]string{
 		{"编号", "漏洞 | 名称", "等级"},

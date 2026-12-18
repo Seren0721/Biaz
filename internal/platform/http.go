@@ -351,7 +351,7 @@ func (h *HTTP) report(w http.ResponseWriter, r *http.Request) {
 		respond(w, 200, nil, e)
 		return
 	}
-	if t.Status != "completed" {
+	if t.Status != "completed" && t.Status != "blocked" {
 		reply(w, 409, map[string]string{"error": "任务尚未完成，报告不可下载"})
 		return
 	}

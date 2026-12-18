@@ -62,7 +62,7 @@ func (r *Runtime) ModelCall(id string) (ModelCall, error) {
 func (r *Runtime) ModelCalls(task, session string, limit, offset int) ([]ModelCall, error) {
 	limit = min(max(limit, 1), 100)
 	offset = max(offset, 0)
-	rows, err := r.DB.Query(`SELECT body FROM model_calls WHERE (?='' OR task_id=?) AND (?='' OR session_id=?) ORDER BY started_at DESC,id DESC LIMIT ? OFFSET ?`, task, task, session, session, limit, offset)
+	rows, err := r.DB.Query(`SELECT json_remove(CAST(body AS TEXT),'$.request','$.response','$.partial','$.rejected_response') FROM model_calls WHERE (?='' OR task_id=?) AND (?='' OR session_id=?) ORDER BY started_at DESC,id DESC LIMIT ? OFFSET ?`, task, task, session, session, limit, offset)
 	if err != nil {
 		return nil, err
 	}

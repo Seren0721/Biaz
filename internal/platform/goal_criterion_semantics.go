@@ -98,11 +98,12 @@ func goalCriterionContractPolicy() string {
 - 只有status=met、kind=impact、outcome=exploitable且与reproduced候选共用宿主证据才提升为漏洞。正常拦截/拒绝填protected；delivery/coverage/exclusion、protected/observed/unknown/not_applicable都不提升。读取他人订单等真实越权用authorization_bypass，不依赖描述是否含关键词。
 - 分类基础等级：information_disclosure=low；authorization_bypass/privacy_disclosure/arbitrary_file_read/data_tampering/denial_of_service=medium；code_execution/account_takeover/privilege_escalation/arbitrary_file_write=high。宿主取类别基础值与贡献候选最高严重度中的较高者，并记录定级依据；严重影响在候选中如实评级。
 - 没有这些字段的历史review保留原始记录，但不得依据关键词自动新增确认漏洞。UI验收承认任务App/受控浏览器的真实交互及前后快照，或open_url绑定同任务探针用例且有同运行的宿主页加载/请求证据；仅调用open_url、操作系统选择器或无关App不算。
+- 面向阅读的表达简洁要求：summary 控制在 80～120 字简洁通俗中文（一句话总结论 + 已确认漏洞数 + 未测通原因），每条 criteria.detail 用 1～2 句大白话讲清“测了什么、结果如何、若受限缺什么条件”；不要在 summary/detail 正文写 blocked、findings=[]、pending_count=0、met 等英文枚举或堆砌长串内部 ID（ID 只放入 evidence_ids）。
 `
 }
 
 // Keep bootstrap bounded; the full shared contract is in the system policy
 // and the host-generated handoff file that the bootstrap requires reading.
 func goalCriterionContractReminder() string {
-	return "\ncriteria新字段：kind=impact/delivery/coverage/exclusion，outcome=exploitable/protected/observed/unknown/not_applicable，impact_category如authorization_bypass/privacy_disclosure（非影响用none）；全量覆盖填coverage_target=endpoints或features，宿主核对本任务真实检查；已核验影响可独立确认，任务仍按完整目标收尾；完整类别、定级及UI证据契约读取handoff/goal-review.json的criterion_contract。仅满足（met）+影响（impact）+可利用（exploitable）且与已复现候选共用宿主证据才提升；protected正常拦截、交付/覆盖/排除不提升。\n"
+	return "\ncriteria新字段：kind=impact/delivery/coverage/exclusion，outcome=exploitable/protected/observed/unknown/not_applicable，impact_category如authorization_bypass/privacy_disclosure（非影响用none）；全量覆盖填coverage_target=endpoints或features，宿主核对本任务真实检查；已核验影响可独立确认，任务仍按完整目标收尾；完整类别、定级及UI证据契约读取handoff/goal-review.json的criterion_contract。仅满足（met）+影响（impact）+可利用（exploitable）且与已复现候选共用宿主证据才提升；protected正常拦截、交付/覆盖/排除不提升。summary与detail请用简洁通俗中文（summary 80～120字内，不写blocked/findings=[]等英文枚举，不在正文堆砌内部ID）。\n"
 }

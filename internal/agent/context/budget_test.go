@@ -202,3 +202,30 @@ func TestMicrocompactKeepsRecentResultsAndPairIDs(t *testing.T) {
 		t.Fatal("retention invariant")
 	}
 }
+
+func TestMicrocompactBatchHysteresisPreservesPrefixCacheUntilThreshold(t *testing.T) {
+	var messages []contract.Message
+	// 7 tool outputs of 5KB -> 2 aged outside the 5-recent window (10KB < 16KB and count 2 < 3).
+	for i := 0; i < 7; i++ {
+		messages = append(messages, contract.Message{Role: "tool", CallID: fmt.Sprint(i), Text: strings.Repeat("a", 5000)})
+	}
+	if _, changed := Microcompact(messages); changed {
+		t.Fatal("expected prefix KV-cache preserved before batch hysteresis threshold")
+	}
+	// Adding the 8th 5KB tool output pushes aged count to 3 -> batch archives 0, 1, 2 at once.
+	messages = append(messages, contract.Message{Role: "tool", CallID: "7", Text: strings.Repeat("a", 5000)})
+	archived, changed := Microcompact(messages)
+	if !changed {
+		t.Fatal("expected batch archive once 3 aged oversized results accumulate")
+	}
+	for i := 0; i < 3; i++ {
+		if !strings.Contains(archived[i].Text, "工具结果已归档") {
+			t.Fatalf("expected item %d archived, got len=%d", i, len(archived[i].Text))
+		}
+	}
+	// Next turn with 1 new tool output must NOT mutate history again (100% prefix cache hit).
+	nextTurn := append(append([]contract.Message(nil), archived...), contract.Message{Role: "tool", CallID: "8", Text: strings.Repeat("a", 5000)})
+	if _, changedAgain := Microcompact(nextTurn); changedAgain {
+		t.Fatal("expected next turn after batch freeze to keep prefix intact")
+	}
+}

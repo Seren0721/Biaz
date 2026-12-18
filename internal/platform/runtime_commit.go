@@ -154,6 +154,11 @@ func (rt *RuntimeIntegration) persistRuntimeOutcome(taskID string, q QueueEntry,
 						}
 						current.Validation.Candidates[i].Status = "blocked"
 						current.Validation.Candidates[i].Detail = result.Summary
+						for k := range current.Findings {
+							if current.Findings[k].ID == current.Validation.Candidates[i].FindingID && current.Findings[k].Verdict != "verified_dynamic" {
+								current.Findings[k].DynamicValidation = &DynamicValidation{Status: "blocked", Detail: result.Summary, EvidenceIDs: []string{}}
+							}
+						}
 					}
 				}
 				if e = finishValidationStage(tx, &current, run.ID, result.Summary); e != nil {

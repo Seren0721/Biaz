@@ -5,6 +5,7 @@ import {beijingTime} from './time'
 import {ActionButton} from './IntegrationUI'
 import {HistoryDisclosure,HistoryFilters,HistoryHeading,HistoryPager,HistoryStatus} from './ExecutionHistoryUI'
 import {activePhases,matchesHistoryFilter,needsAttention,progressItems,sessionRole,timeValue,type HistoryFilter,type RuntimeEvent} from './executionHistory'
+import {createRequestId} from './sideQuestionState'
 
 type Session={role_id?:string;id:string;parent_id?:string;turn_id:string;phase:string;generation:number;revision:number;updated_at:string;usage:{total_tokens:number};dispatching?:string;error?:string}
 const PAGE_SIZE=12
@@ -42,9 +43,12 @@ export default function NativeSessions({taskId}:{taskId:string}){
  async function steer(){
   if(!message.trim()||!current||busy)return
   const owner=scope.current
-  if(receipt.current.scope!==owner||receipt.current.message!==message)receipt.current={scope:owner,message,id:crypto.randomUUID()}
   setBusy(true);setActionError('');setNotice('')
-  try{await api(`/api/agent/sessions/${encodeURIComponent(current.id)}/steer`,{command_id:receipt.current.id,message});if(scope.current===owner){setMessage('');setNotice('补充信息已送达，将在下一轮处理。')}}catch(e){if(scope.current===owner)setActionError((e as Error).message)}finally{if(scope.current===owner)setBusy(false)}
+  try{
+   if(receipt.current.scope!==owner||receipt.current.message!==message)receipt.current={scope:owner,message,id:createRequestId()}
+   await api(`/api/agent/sessions/${encodeURIComponent(current.id)}/steer`,{command_id:receipt.current.id,message})
+   if(scope.current===owner){setMessage('');setNotice('补充信息已送达，将在下一轮处理。')}
+  }catch(e){if(scope.current===owner)setActionError((e as Error).message)}finally{if(scope.current===owner)setBusy(false)}
  }
  async function reconcile(){
   if(!current?.dispatching||!observation.trim()||busy)return

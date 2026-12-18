@@ -358,7 +358,7 @@ func runtimeBootstrapPrompt(module string) string {
 沿清单读取相关的实际代码、上游结果和失败记录；checkpoint.md 记录已完成、证据路径、未验证断点和下一步（保持简短，不复制原始日志）。复用共享材料和原线程，只执行剩余工作。为专家传递具体问题、授权边界、输入路径、独立输出路径与需返回的断点，fork_context:false；不转发整段历史。
 最终输出 JSON 对象：{"summary":"实际结果与限制","steps":["实际步骤"],"dynamic_validation":{"status":"performed（已执行）或 blocked（受阻）","detail":"实际观察、证据或具体阻塞"},"findings":[{"title":"业务候选","severity":"high/medium/low/info","description":"证据及前提，保留原始信息与凭证"}]}。弱信号用 intel_submit 或 weak_signals 登记，不能因未满足最终验收而丢弃可继续核实的线索。每项 findings 可单独附 dynamic_validation；模块执行过验证不表示所有候选已验证。没有执行的动作不得描述为成功。`, moduleName(module), module, module)
 	if module == validationModule {
-		text += "\n先处理 handoff/validation/pending-validation.json，待补证（needs_evidence）也属于未完成；不要按旧13项或仅待处理数量收尾。最终JSON必须包含" + goalReviewContract + "，指纹来自handoff/goal-review.json。经证据排除且范围内无可执行补测的类别写不适用（not_applicable）并附排除依据；阻塞（blocked）只留给仍有补测方式的条目；已有尝试的阻塞候选是断点，不阻止收尾。未明确要求生产复验时不要求另备无Root/ADB设备；只有不可执行的必需环境缺口时用阻塞停等，不反复要求继续。\n同时读取 validation-context.json；遵循 AGENTS.md 的专属动态验证阶段规则，通过 validation_status/begin/record 逐项登记结果，findings 保持空数组。"
+		text += "\n先处理 handoff/validation/pending-validation.json，待补证（needs_evidence）也属于未完成；不要按旧13项或仅待处理数量收尾。最终JSON必须包含" + goalReviewContract + "，指纹来自handoff/goal-review.json。经证据排除且范围内无可执行补测的类别写不适用（not_applicable）并附排除依据；阻塞（blocked）只留给仍有补测方式的条目；已有尝试的阻塞候选是断点，不阻止收尾。若候选依赖公网可控后缀域、不可达外部 DNS 或不可用调试条件，最多尝试 2 种可控变体，探针持续零命中时立刻恢复临时环境并记为 blocked 收尾，严禁循环折腾 hosts/iptables 空耗回合。未明确要求生产复验时不要求另备无Root/ADB设备；只有不可执行的必需环境缺口时用阻塞停等，不反复要求继续。\n同时读取 validation-context.json；遵循 AGENTS.md 的专属动态验证阶段规则，通过 validation_status/begin/record 逐项登记结果，findings 保持空数组。"
 		text += goalCriterionContractReminder()
 	}
 	return text + taskAcceptanceReminder()

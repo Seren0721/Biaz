@@ -1,6 +1,7 @@
 import {beijingTime} from './time'
 import {UIDisclosure} from './UIDisclosure'
 import TaskSideQuestions from './TaskSideQuestions'
+import TaskPreflightGate, {type PreflightReport} from './TaskPreflightGate'
 import TaskModelCalls from './TaskModelCalls'
 import TaskFindingRetests from './TaskFindingRetests'
 import TaskTimeline, {TimelineSummary} from './TaskTimeline'
@@ -44,6 +45,7 @@ import GuardPage from './GuardPage'
 import OperationAuditPage from './OperationAuditPage'
 import WorkDirectorySettings from './WorkDirectorySettings'
 import DownloadSourceSettings from './DownloadSourceSettings'
+import {findingValidationView,taskValidationOverview} from './taskOutcome'
 import { emptyState, type State, type Task, type Project, type Intelligence, type TaskRuntime, type Sample } from './types'
 
 const TrafficPage = lazy(() => import('./TrafficPage'))
@@ -58,7 +60,7 @@ const moduleName = (module: string) => module === 'both' ? '服务端与客户�
 const sourceName = (module?: string) => module === 'validation' ? '专属动态验证' : module === 'backend' ? '服务端' : module === 'reverse' ? '客户端' : module === 'both' ? '两端汇总' : ''
 const queuePosition = (task: Task) => (task.queue_position || 0) > 0 ? `第 ${task.queue_position} 位` : '等待调度'
 const date = (value: string) => beijingTime(value,'short')
-const statusClass = (status: string) => ['completed', 'published', 'verified_simulation', 'in_scope'].includes(status) ? 'success' : ['running'].includes(status) ? 'active' : ['failed', 'blocked', 'out_of_scope'].includes(status) ? 'danger' : ['candidate', 'paused', 'unverified', 'queued'].includes(status) ? 'warning' : 'neutral'
+const statusClass = (status: string) => ['completed', 'published', 'verified_simulation', 'verified_dynamic', 'in_scope'].includes(status) ? 'success' : ['running'].includes(status) ? 'active' : ['failed', 'blocked', 'out_of_scope'].includes(status) ? 'danger' : ['candidate', 'paused', 'unverified', 'queued'].includes(status) ? 'warning' : 'neutral'
 export function Badge({ value, label }: { value: string; label?: string }) { return <span className={`badge ${statusClass(value)}`}><span className="badge-dot"/>{label || statusNames[value] || value}</span> }
 function Button({ children, icon, className = '', ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { icon?: string }) { return <button className={`button ${className}`} {...props}>{icon && <Icon name={icon} size={17}/>} {children}</button> }
 function Empty({ icon = 'box', title, children, action }: { icon?: string; title: string; children: ReactNode; action?: ReactNode }) { return <div className="empty"><div className="empty-icon"><Icon name={icon} size={27}/></div><h3>{title}</h3><p>{children}</p>{action}</div> }
@@ -279,13 +281,17 @@ function TaskDetail({ task, project, busy, back, mutate, knowledgeCreated, sampl
     return () => query.removeEventListener('change', sync)
   }, [])
   const [agentFeatures,setAgentFeatures]=useState<Record<string,boolean>|null>(null)
-  useEffect(()=>{let alive=true;setAgentFeatures(null);void api<Record<string,boolean>>('/api/runtime/status').then(v=>{if(alive)setAgentFeatures(v||{})}).catch(()=>{if(alive)setAgentFeatures({})});return()=>{alive=false}},[task.id,task.mode])
+  const [sideQuestionCount,setSideQuestionCount]=useState<number|null>(null)
+  useEffect(()=>{let alive=true;setAgentFeatures(null);setSideQuestionCount(null);void api<Record<string,boolean>>('/api/runtime/status').then(v=>{if(!alive)return;setAgentFeatures(v||{});if(task.mode==='native'&&v?.side_questions){void api<unknown[]>(`/api/tasks/${encodeURIComponent(task.id)}/side-questions`).then(rows=>{if(alive&&Array.isArray(rows))setSideQuestionCount(rows.length)}).catch(()=>{})}}).catch(()=>{if(alive)setAgentFeatures({})});return()=>{alive=false}},[task.id,task.mode])
   const sampleRef=task.module==='reverse'?task.entry:task.client_entry||''
   const inputSampleId=task.sample_id||(sampleRef.startsWith('sample:')?sampleRef.slice(7):'')
   const inputSample=samples.find(item=>item.id===inputSampleId)
   const [message, setMessage] = useState('')
   const [guardChoice, setGuardChoice] = useState<boolean | null>(null)
   const [deviceChoice,setDeviceChoice]=useState<string|null>(null)
+  const [preflightReport,setPreflightReport]=useState<PreflightReport|null>(null)
+  const [preflightConfirm,setPreflightConfirm]=useState(false)
+  useEffect(()=>{setPreflightReport(null);setPreflightConfirm(false)},[task.id,task.status])
   const nodes = task.nodes || []
   const done = nodes.filter(node => node.status === 'completed').length
   const savedEvents=task.events||[]
@@ -299,11 +305,20 @@ function TaskDetail({ task, project, busy, back, mutate, knowledgeCreated, sampl
     {value: 'evidence', label: '证据', count: evidence.length},
     {value: 'findings', label: '发现', count: findings.length},
     {value: 'report', label: '报告'},
-    {value: 'chat', label: '连续追问', count: task.messages?.length ?? 0},
+    {value: 'chat', label: '连续追问', count: task.mode === 'native' && sideQuestionCount !== null ? sideQuestionCount : (task.messages?.length ?? 0)},
     ...(task.mode === 'native' ? [{value: 'runtime', label: '执行历史'}] : []),
   ]
   const replans = events.filter(event => /replan|plan_changed/.test(event.kind) || /重规划|重新规划|增补/.test(event.message))
   const act = (action: string, success: string) => void mutate(`${action}-${task.id}`, `/api/tasks/${task.id}/${action}`, {}, action==='start'&&task.mode==='native'?'启动检查已完成，请查看任务状态':success)
+  const requestStart = () => {
+    if (task.mode === 'native' && agentFeatures?.task_preflight && preflightReport && !preflightReport.ready && !preflightConfirm) {
+      setPreflightConfirm(true)
+      window.setTimeout(() => document.getElementById('task-preflight-gate')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 30)
+      return
+    }
+    setPreflightConfirm(false)
+    act('start', '任务已提交调度，执行状态将自动同步')
+  }
   async function changeGuard(enabled:boolean) {
     setGuardChoice(enabled)
     await mutate(`guard-${task.id}`, `/api/tasks/${task.id}/guard`, {enabled}, enabled?'任务护栏已开启':'任务护栏已关闭')
@@ -311,7 +326,7 @@ function TaskDetail({ task, project, busy, back, mutate, knowledgeCreated, sampl
   }
   return <>
     <button className="back-link" onClick={back}><Icon name="arrow" size={15}/>全部任务</button>
-    <PageHeading eyebrow={moduleName(task.module).toUpperCase()} title={task.name} description={`${project?.name || '未关联项目'} · 创建于 ${date(task.created_at)}`} action={<><Badge value={taskDisplayStatus(task)}/>{!task.api_discovery && task.status === 'draft' && <Button className="primary" icon="play" disabled={!!busy||(task.login_preparation?.mode==='install'&&task.login_preparation.status!=='ready')} onClick={() => act('start', '任务已提交调度，执行状态将自动同步')}>{task.mode==='native'?'启动 BaizAgent 任务':'启动模拟任务'}</Button>}{['running','queued'].includes(task.status)&&<Button icon="pause" disabled={!!busy} onClick={()=>act('pause','任务已暂停，线程与证据已保留')}>暂停任务</Button>}{['running', 'queued','waiting_user','needs_evidence','waiting_device'].includes(task.status) && <Button icon={task.status === 'queued' ? 'close' : 'stop'} disabled={!!busy} onClick={() => act('cancel', task.status === 'queued' ? '排队任务已取消，队列将继续调度' : '任务已取消，已完成节点保留')}>{task.status === 'queued' ? '取消排队' : '取消任务'}</Button>}{!task.packing_review&&['paused', 'failed', 'cancelled', 'needs_evidence','blocked'].includes(task.status) && <Button className="primary" icon="refresh" disabled={!!busy} onClick={() => act('resume', '任务已重新提交调度，将跳过已完成节点')}>恢复任务</Button>}<TaskDeleteButton task={task} onDeleted={onDeleted} disabled={!!busy}/></>}/>
+    <PageHeading eyebrow={moduleName(task.module).toUpperCase()} title={task.name} description={`${project?.name || '未关联项目'} · 创建于 ${date(task.created_at)}`} action={<><Badge value={taskDisplayStatus(task)}/>{!task.api_discovery && task.status === 'draft' && <Button className="primary" icon="play" disabled={!!busy||(task.login_preparation?.mode==='install'&&task.login_preparation.status!=='ready')} onClick={requestStart}>{task.mode==='native'?'启动 BaizAgent 任务':'启动模拟任务'}</Button>}{['running','queued'].includes(task.status)&&<Button icon="pause" disabled={!!busy} onClick={()=>act('pause','任务已暂停，线程与证据已保留')}>暂停任务</Button>}{['running', 'queued','waiting_user','needs_evidence','waiting_device'].includes(task.status) && <Button icon={task.status === 'queued' ? 'close' : 'stop'} disabled={!!busy} onClick={() => act('cancel', task.status === 'queued' ? '排队任务已取消，队列将继续调度' : '任务已取消，已完成节点保留')}>{task.status === 'queued' ? '取消排队' : '取消任务'}</Button>}{!task.packing_review&&['paused', 'failed', 'cancelled', 'needs_evidence','blocked'].includes(task.status) && <Button className="primary" icon="refresh" disabled={!!busy} onClick={() => act('resume', '任务已重新提交调度，将跳过已完成节点')}>恢复任务</Button>}<TaskDeleteButton task={task} onDeleted={onDeleted} disabled={!!busy}/></>}/>
     {task.api_discovery && <section className="panel"><h2>服务端接口采集</h2>
       <p>操作设备上的 App，系统会自动整理实际流量。HTTPS 密文只展示目的地址，不推测路径。</p>
       {['preparing','observing','stopping'].includes(task.api_discovery.status||'') ? <Button disabled={!!busy||task.api_discovery.status==='stopping'} onClick={()=>act('discovery/stop','采集已结束')}>{task.api_discovery.status==='preparing'?'正在准备 · 停止采集':'结束采集'}</Button> : <Button disabled={!!busy} onClick={()=>act('discovery/start','已提交设备采集')}>开始采集</Button>}
@@ -370,18 +385,28 @@ function TaskDetail({ task, project, busy, back, mutate, knowledgeCreated, sampl
         {replans.length>0&&<div className="route-replan-summary" title={replans[replans.length-1].message}><Icon name="route" size={13}/><span>路径已重规划 · v{task.graph_version}</span></div>}
       </Panel><Panel className="route-timeline-panel" title="任务时间线" subtitle={<TimelineSummary events={events} dispatchRound={task.dispatch_round}/>}><TaskTimeline dispatchRound={task.dispatch_round} events={events} commands={task.command_observations}/></Panel></div>}
       {tab === 'evidence' && <Panel title="证据材料" subtitle={task.mode==='native'?'模型执行记录 · 保留来源与验证限制':'所有材料来自模拟执行；保留原始记录与关联标识'}>{evidence.length ? <div className="evidence-list">{evidence.map(item => <details className="evidence-card" key={item.id}><summary><span className="square-icon teal"><Icon name="file" size={19}/></span><span><strong>{item.title}</strong><small>{sourceName(item.module || (task.module === 'both' ? undefined : task.module)) && `${sourceName(item.module || task.module)} · `}{item.kind} · {date(item.created_at)}</small></span><span className="type-tag">{item.kind==='simulation'?'模拟证据':'执行记录'}</span><Icon name="chevron" size={17}/></summary><pre>{item.content}</pre><div className="evidence-id">证据 ID：{item.id}</div></details>)}</div> : <Empty title="证据尚未产生" icon="file">执行节点完成后，在这里查看请求差异、静态线索与动态复核记录。</Empty>}</Panel>}
-      {tab === 'findings' && <Panel title="安全发现" subtitle="验证状态与严重程度分别展示，保留证据引用">{findings.length ? <div className="findings-list">{findings.map(item => <article className="finding-card" key={item.id}><div className="finding-heading"><span className={`severity severity-${item.severity}`}>{(severityNames[item.severity] || item.severity)}</span><h3>{item.title}</h3>{sourceName(item.module || (task.module === 'both' ? undefined : task.module)) && <span className="type-tag">{sourceName(item.module || task.module)}</span>}<Badge value={item.verdict}/></div><p>{item.description}</p>{item.gates?.length ? <div className="evidence-gates">{item.gates.map(gate=><div key={gate.id}><strong>{gate.id} {gate.title}</strong><span>{gate.status === 'simulated' ? '模拟观察' : '待验证'}</span><p>{gate.detail}</p></div>)}{item.acceptance && <p className="acceptance-note">{item.acceptance}</p>}</div> : null}<div className="evidence-refs">{item.evidence_ids?.map(id => <button key={id} className="inline-link" onClick={() => setTab('evidence')}><Icon name="link" size={13}/>{evidence.find(ev => ev.id === id)?.title || id}</button>)}</div></article>)}</div> : <Empty title="还没有安全发现" icon="shield">发现会随执行进展登记，模拟验证通过仅说明演示链路完成。</Empty>}</Panel>}
+      {tab === 'findings' && (()=>{const overview=taskValidationOverview(task);return <Panel title="安全发现" subtitle="验证状态与严重程度分别展示，保留证据引用">
+        {overview&&<div className="finding-validation-banner" role="region" aria-label="动态验证结论总览">
+          <div>
+            <strong>{overview.status==='running'?'专属动态验证进行中':'专属动态验证结论总览'} · 共核验 {overview.total} 项候选{overview.researchCandidates>0?`（含 ${overview.researchCandidates} 项代码弱信号 / 黑板假设）`:''}</strong>
+            <p>已确认漏洞 <b>{overview.confirmed}</b> 项 · 局部已复现（待危害闭环） <b>{overview.reproduced}</b> 项 · 验证受阻 <b>{overview.blocked}</b> 项 · 实测未复现 <b>{overview.notReproduced}</b> 项{overview.pending>0?<> · 待核验 <b>{overview.pending}</b> 项</>:null}。仅完成完整业务危害闭环的候选会升格为「动态验证确认」。</p>
+          </div>
+          <button type="button" className="button" onClick={()=>document.getElementById('task-validation-panel')?.scrollIntoView({behavior:'smooth',block:'start'})}>查看逐项验证记录<Icon name="arrow" size={14}/></button>
+        </div>}
+        {findings.length ? <div className="findings-list">{findings.map(item => {const fv=findingValidationView(task,item);return <article className="finding-card" key={item.id}><div className="finding-heading"><span className={`severity severity-${item.severity}`}>{(severityNames[item.severity] || item.severity)}</span><h3>{item.title}</h3>{sourceName(item.module || (task.module === 'both' ? undefined : task.module)) && <span className="type-tag">{sourceName(item.module || task.module)}</span>}<Badge value={fv.badgeValue} label={fv.badgeLabel}/></div><p>{item.description}</p>{fv.noteTitle&&<div className={`finding-validation-note tone-${fv.tone}`}><strong>{fv.noteTitle}</strong>{fv.noteDetail&&<p>{fv.noteDetail}</p>}{fv.noteFullDetail&&<details className="acceptance-raw-details"><summary>查看完整实测记录</summary><p>{fv.noteFullDetail}</p></details>}</div>}{item.gates?.length ? <div className="evidence-gates">{item.gates.map(gate=><div key={gate.id}><strong>{gate.id} {gate.title}</strong><span>{gate.status === 'simulated' ? '模拟观察' : fv.gateLabel || '待验证'}</span><p>{gate.detail}</p></div>)}{item.acceptance && <p className="acceptance-note">{item.acceptance}</p>}</div> : null}<div className="evidence-refs">{item.evidence_ids?.map(id => <button key={id} className="inline-link" onClick={() => setTab('evidence')}><Icon name="link" size={13}/>{evidence.find(ev => ev.id === id)?.title || id}</button>)}</div></article>})}</div> : <Empty title="还没有安全发现" icon="shield">{overview&&overview.total>0?'本次动态验证核验的候选均为未复现、条件受阻或尚未形成可验收业务危害闭环，可点击上方「查看逐项验证记录」查阅详细验证过程。':'发现会随执行进展登记，模拟验证通过仅说明演示链路完成。'}</Empty>}
+      </Panel>})()}
       {tab === 'report' && <Panel title={task.module === 'both' ? '两端汇总报告' : '任务报告'} subtitle="按任务记录汇总已确认漏洞、待确认观察和测试缺口" className="task-report-panel"><TaskReportDelivery task={task} knowledgeAction={task.status === 'completed' ? <Button icon="book" disabled={!!busy || knowledgeCreated} onClick={() => act('knowledge', '知识已入库，任务可直接检索使用')}>{knowledgeCreated ? '已沉淀知识' : '沉淀到知识库'}</Button> : undefined} busy={!!busy} cancel={() => mutate(`report-cancel-${task.id}`, `/api/tasks/${task.id}/report/cancel`, {}, '已请求取消报告生成')} generate={() => mutate<Task>(`report-${task.id}`, `/api/tasks/${task.id}/report/generate`, {}, '报告作业已请求，生成状态将在任务报告页更新')}/></Panel>}
       {tab === 'blackboard' && task.mode==='native' && <TaskBlackboard taskId={task.id} running={task.status==='running'}/>}
       {tab === 'runtime' && <RuntimeRuns projectId={task.project_id} taskId={task.id}/>}
-      {tab === 'chat' && task.mode==='native' && agentFeatures?.side_questions && <Panel title="任务对话" subtitle="围绕当前任务连续追问"><TaskSideQuestions taskId={task.id}/></Panel>}
+      {tab === 'chat' && task.mode==='native' && agentFeatures?.side_questions && <Panel title="任务对话" subtitle="围绕当前任务连续追问"><TaskSideQuestions taskId={task.id} onCountChange={setSideQuestionCount}/></Panel>}
       {tab === 'findings' && task.mode==='native' && agentFeatures?.finding_retests && <TaskFindingRetests task={task}/>}
       {tab === 'runtime' && task.mode==='native' && agentFeatures?.model_calls && <TaskModelCalls taskId={task.id}/>}
       {tab === 'chat' && (task.mode!=='native'||agentFeatures!==null&&!agentFeatures.side_questions) && <Panel title="围绕任务继续追问" subtitle="任务事实摘要 · 此入口不发起新的模型调用"><div className="chat-area">{task.messages?.length ? task.messages.map((item, index) => <div className={`chat-message ${item.role === 'user' ? 'user' : 'assistant'}`} key={`${item.created_at}-${index}`}><span className="chat-label">{item.role === 'user' ? '你' : '任务摘要'}<span>{date(item.created_at)}</span></span><MarkdownText>{item.content}</MarkdownText></div>) : <div className="chat-starter"><Icon name="chat" size={29}/><h3>让结论更清楚一些</h3><p>可以询问任务进度、证据依据或验证限制。</p><div>{['当前任务有什么发现？', '动态验证是如何完成的？', '有哪些覆盖限制？'].map(prompt => <button className="prompt-chip" key={prompt} onClick={() => setMessage(prompt)}>{prompt}</button>)}</div></div>}</div><form className="chat-form" onSubmit={async event => { event.preventDefault(); const result = await mutate<Task>(`chat-${task.id}`, `/api/tasks/${task.id}/follow-ups`, { message }, '任务摘要已更新'); if (result) setMessage('') }}><label className="sr-only" htmlFor="follow-up">追问内容</label><textarea id="follow-up" rows={2} placeholder="输入关于这个任务的问题…" value={message} maxLength={4000} onChange={event => setMessage(event.target.value)} required/><Button className="primary" icon="send" disabled={!!busy || !message.trim()} type="submit">{busy.startsWith('chat-') ? '回复中…' : '发送'}</Button></form></Panel>}
       </div>
     </div>
-    {!task.api_discovery&&task.mode==='native'&&<section className="task-support-tools" aria-label="准备与辅助工具"><header><h2>准备与辅助工具</h2><p>安装登录与离线作业集中在此，执行内容在上方切换。</p></header>
-    <div className="task-support-sections">{!task.api_discovery && <TaskLoginPreparation task={task} busy={!!busy} onMutate={(path,body,message)=>mutate(`login-${task.id}`,path,body,message)}/>}
+    {!task.api_discovery&&task.mode==='native'&&<section className="task-support-tools" aria-label="准备与辅助工具"><header><h2>准备与辅助工具</h2><p>环境体检、安装登录与离线作业集中在此，执行内容在上方切换。</p></header>
+    <div className="task-support-sections">{agentFeatures?.task_preflight && ['draft','paused','blocked','needs_evidence'].includes(task.status) && <TaskPreflightGate task={task} busy={!!busy} confirmPending={preflightConfirm} onCancelConfirm={()=>setPreflightConfirm(false)} onProceedStart={()=>{setPreflightConfirm(false);act('start','任务已提交调度，执行状态将自动同步')}} onReportChange={setPreflightReport}/>}
+    <TaskLoginPreparation task={task} busy={!!busy} onMutate={(path,body,message)=>mutate(`login-${task.id}`,path,body,message)}/>
     {task.module!=='backend'&&<TaskReverseJobs taskId={task.id} running={task.status==='running'}/>}</div>
     </section>}
     <section className="task-secondary-context"><h2>任务设置与验收目标</h2>

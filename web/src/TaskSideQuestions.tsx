@@ -3,7 +3,7 @@ import Markdown from 'react-markdown'
 import {api} from './api'
 import {Icon} from './Icon'
 import {beijingTime} from './time'
-import {mergeQuestions,questionActive,questionStatus,type SideQuestion} from './sideQuestionState'
+import {createRequestId,mergeQuestions,questionActive,questionStatus,type SideQuestion} from './sideQuestionState'
 import './side-question-chat.css'
 
 const suggestions=['目前确认了哪些问题？','这个漏洞怎么触发，有什么危害？','还缺哪些验证条件？']
@@ -11,10 +11,10 @@ const brand='/brand/baize-cinnabar-c-v1.png'
 function localImage(src:string|undefined){try{return !!src&&new URL(src,window.location.href).origin===window.location.origin}catch{return false}}
 function elapsed(start:string|undefined,now:number){const seconds=Math.max(0,Math.floor((now-Date.parse(start||''))/1000)||0);return `${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')}`}
 
-export default function TaskSideQuestions({taskId}:{taskId:string}){
- return <SideQuestionChat key={taskId} taskId={taskId}/>
+export default function TaskSideQuestions({taskId,onCountChange}:{taskId:string;onCountChange?:(count:number)=>void}){
+ return <SideQuestionChat key={taskId} taskId={taskId} onCountChange={onCountChange}/>
 }
-function SideQuestionChat({taskId}:{taskId:string}){
+function SideQuestionChat({taskId,onCountChange}:{taskId:string;onCountChange?:(count:number)=>void}){
  const [items,setItems]=useState<SideQuestion[]>([]),[message,setMessage]=useState(''),[error,setError]=useState(''),[loading,setLoading]=useState(true)
  const [sending,setSending]=useState(false),[cancelling,setCancelling]=useState(false),[connection,setConnection]=useState<'connecting'|'live'|'polling'|'reconnecting'>('connecting')
  const [now,setNow]=useState(Date.now()),[copied,setCopied]=useState(''),[unseen,setUnseen]=useState(false)
@@ -54,6 +54,7 @@ function SideQuestionChat({taskId}:{taskId:string}){
  },[base,running?.id])
 
  useEffect(()=>{if(!active)return;setNow(Date.now());const timer=setInterval(()=>setNow(Date.now()),1000);return()=>clearInterval(timer)},[active?.id])
+ useEffect(()=>{onCountChange?.(items.length)},[items.length,onCountChange])
  useEffect(()=>{const el=transcript.current;if(!el)return;if(follow.current){el.scrollTop=el.scrollHeight;setUnseen(false)}else setUnseen(true)},[items])
  useEffect(()=>{const el=input.current;if(el){el.style.height='auto';el.style.height=`${Math.min(160,Math.max(56,el.scrollHeight))}px`}},[message])
  function latest(){const el=transcript.current;if(el){follow.current=true;el.scrollTop=el.scrollHeight;setUnseen(false)}}
@@ -61,17 +62,19 @@ function SideQuestionChat({taskId}:{taskId:string}){
   const question=(override??message).trim()
   if(!question||sendingRef.current||running)return
   sendingRef.current=true;setSending(true);setError('');follow.current=true
-  if(fresh||receipt.current.question!==question||!receipt.current.id)receipt.current={id:crypto.randomUUID(),question}
-  const requestId=receipt.current.id,optimisticId=`pending-${requestId}`,started=new Date().toISOString()
-  const optimistic:SideQuestion={id:optimisticId,request_id:requestId,question,answer:'',status:'submitting',snapshot_at:started,started_at:started}
-  setItems(old=>mergeQuestions(old,[optimistic]))
+  let requestId='',optimisticId=''
   try{
+   if(fresh||receipt.current.question!==question||!receipt.current.id)receipt.current={id:createRequestId(),question}
+   requestId=receipt.current.id;optimisticId=`pending-${requestId}`
+   const started=new Date().toISOString()
+   const optimistic:SideQuestion={id:optimisticId,request_id:requestId,question,answer:'',status:'submitting',snapshot_at:started,started_at:started}
+   setItems(old=>mergeQuestions(old,[optimistic]))
    const result=await api<SideQuestion>(base,{request_id:requestId,question})
    if(!mounted.current)return
    setItems(old=>mergeQuestions(old,[{...result,request_id:result.request_id||requestId}]))
    if(receipt.current.id===requestId)receipt.current={id:'',question:''}
    setMessage(current=>current.trim()===question?'':current)
-  }catch(e){if(mounted.current&&receipt.current.id===requestId){setError((e as Error).message);setItems(old=>old.map(q=>q.id===optimisticId?{...q,status:'send_failed'}:q))}}
+  }catch(e){if(mounted.current&&(!requestId||receipt.current.id===requestId)){setError((e as Error).message);if(optimisticId)setItems(old=>old.map(q=>q.id===optimisticId?{...q,status:'send_failed'}:q))}}
   finally{sendingRef.current=false;if(mounted.current)setSending(false)}
  }
  async function cancel(q:SideQuestion){
@@ -101,7 +104,7 @@ function SideQuestionChat({taskId}:{taskId:string}){
   <div className="sr-only" role="status">{!active&&items.length?`最近一条${questionStatus(items[items.length-1])}`:''}</div>
   <div className="side-chat-compose-area">
    {error&&<p className="side-chat-error" role="alert"><Icon name="info" size={14}/>{error}</p>}
-   <form className="side-chat-composer" onSubmit={e=>{e.preventDefault();void submit()}}><label className="sr-only" htmlFor={`side-question-${taskId}`}>追问内容</label><textarea id={`side-question-${taskId}`} ref={input} rows={2} value={message} maxLength={4000} onChange={e=>setMessage(e.target.value)} onKeyDown={keyboard} onCompositionStart={()=>{composing.current=true}} onCompositionEnd={()=>{composing.current=false}} placeholder={running?'可以先输入下一条问题…':'继续追问这个任务…'} aria-describedby={`side-chat-hint-${taskId}`}/>
+   <form className="side-chat-composer" onSubmit={e=>{e.preventDefault();void submit()}}><label className="sr-only" htmlFor={`side-question-${taskId}`}>追问内容</label><textarea id={`side-question-${taskId}`} ref={input} rows={2} value={message} maxLength={4000} onChange={e=>setMessage(e.target.value)} onKeyDown={keyboard} onCompositionStart={()=>{composing.current=true}} onCompositionEnd={()=>{composing.current=false}} onBlur={()=>{composing.current=false}} placeholder={running?'可以先输入下一条问题…':'继续追问这个任务…'} aria-describedby={`side-chat-hint-${taskId}`}/>
     <div className="side-chat-composer-bottom"><span id={`side-chat-hint-${taskId}`}>{running?'回答生成中，可先写下一条问题':'Enter 发送 · Shift + Enter 换行'}</span>{running?<button className="side-chat-send is-stop" type="button" aria-label="停止回答" title="停止回答" disabled={cancelling||running.phase==='cancelling'} onClick={()=>void cancel(running)}><Icon name="stop" size={17}/></button>:<button className="side-chat-send" type="submit" aria-label={sending?'正在发送':'发送'} title="发送" disabled={sending||!message.trim()}><Icon name="send" size={18}/></button>}</div>
    </form>
    <p className="side-chat-footnote"><span aria-live="polite">{connection==='reconnecting'?'连接中断，正在重连；已显示的内容会保留。':'回答基于提问时的任务资料，主任务继续执行。'}</span></p>

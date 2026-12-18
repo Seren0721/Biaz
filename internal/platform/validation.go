@@ -371,6 +371,7 @@ func validationPolicy() string {
 同时读取 handoff/validation/context.json 给出的上游结果、失败记录和材料目录；findings 为空不表示没有研究线索。source_kind=intelligence 的候选是待核实研究观察，先 intel_get(source_id) 获取具体断点，沿实际代码与设备观察补齐最小验证；finding_id 是工具兼容键，也可指向情报 ID。“已复现”仅表示该候选描述的局部现象重现，不自动成为业务漏洞，也不自动修改研究 truth。缺账号只阻塞依赖登录态的步骤；入口、容器加载和无敏感数据的能力对照仍可独立验证。动态阶段不重新做全量侦察与反编译。source_ids 是宿主按全部事实字段精确去重后的原情报引用，逐条来源仍可追溯；不同路由/版本/账号/状态不得因同一页面失败而合并或套用结论。页面未见桥时，应先检查实际容器、初始化时序、debugger_client 和 browser/forward 等尚未覆盖入口，保留具体断点。
 每项已复现或未复现结论（工具入参 reproduced / not_reproduced）必须引用当前尝试之后实际产生的流量 ID 或 command 观察 ID。原始命令与流量均由宿主记录，不能编造引用。复现结果仍需证据复核，不自动授予业务 verified_dynamic。使用最小只读证明与自有测试对象；弱信号只入情报，不新增无关业务 findings。
 App 不信任任务 CA、证书固定、QUIC 或忽略代理时如实记录覆盖缺口；密文隧道不是解密 HTTP。禁止删除用户数据、强制重装降级、改业务状态或绕过平台拦截。环境设置与恢复只使用平台受控工具。
+环境受阻早停护栏：若某候选依赖当前实验室无法提供的外部条件（如公网可控后缀域/第三方域名解析、缺失测试账号或不可恢复的 Frida/Root 能力），最多尝试 2 种不同的可控路径/投递方式；一旦连续 2 次均未在探针收到任何目标页面请求（req.log 无命中），必须立即恢复临时 hosts/iptables 等改动并调用 validation_record(status="blocked") 记录具体缺失条件，严禁连续十余轮反复折腾 /etc/hosts、iptables 或自写 DNS 脚本空烧 Token。
 最终仍输出 summary/steps/dynamic_validation/findings JSON，findings 保持空数组；逐项结果以 validation_record 的宿主记录为准。压缩后先用 validation_status 找回已完成和待做项，恢复不重放已完成验证。
 ` + validationEvidencePolicy()
 }

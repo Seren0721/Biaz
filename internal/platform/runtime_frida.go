@@ -116,6 +116,27 @@ func (rt *RuntimeIntegration) fridaPinnedDigest(version, arch string) string {
 	return fridaPinnedDigests[version+"/"+arch]
 }
 
+// fridaServerCached checks whether the exact matching frida-server binary and
+// manifest are already cached locally so preflight checks do not falsely claim
+// Frida is ready when an offline/blocked GitHub download would fail at runtime.
+func (rt *RuntimeIntegration) fridaServerCached(version, arch string) bool {
+	version = strings.TrimSpace(version)
+	arch = strings.TrimSpace(arch)
+	if !fridaReleaseVersion.MatchString(version) || (arch != "arm64" && arch != "arm" && arch != "x86_64" && arch != "x86") {
+		return false
+	}
+	dir, err := workspaceDir(rt.store.Root, filepath.Join("tools", "frida", version, arch))
+	if err != nil {
+		return false
+	}
+	var cached fridaCachedBinary
+	if raw := readFridaManifest(filepath.Join(dir, "manifest.json")); json.Unmarshal(raw, &cached) != nil || cached.Version != version || cached.Architecture != arch || strings.TrimSpace(cached.SHA256) == "" {
+		return false
+	}
+	info, err := os.Lstat(filepath.Join(dir, "frida-server"))
+	return err == nil && info.Mode().IsRegular() && info.Size() >= 64
+}
+
 // Downloads are version/ABI keyed and shared by every task. The official release
 // asset's SHA256 is checked before bounded, streaming xz decompression.
 func (rt *RuntimeIntegration) fridaBinary(ctx context.Context, version, arch string) (string, error) {

@@ -3,7 +3,7 @@ import {taskHasValidationGaps} from './taskStatus'
 import {useEffect,useRef,useState,type ReactNode} from 'react'
 import {Icon} from './Icon'
 import TaskOutcomeSummary from './TaskOutcomeSummary'
-import {confirmedTaskFindings} from './taskOutcome'
+import {confirmedTaskFindings,plainHumanText} from './taskOutcome'
 import TaskGoalEditor from './TaskGoalEditor'
 import type {Task,Sample,Project} from './types'
 import {api} from './api'
@@ -56,11 +56,19 @@ export default function TaskExecutionDetails({task,project,sample,sampleId,devic
    <span className="task-execution-description">{native?'模型执行记录需复核，动态验证受阻会如实记录。':'当前规划、情报、证据与动态验证由模拟执行器产生，不证明真实目标存在漏洞。'}</span>
   </div>
   {(task.goal_review?.status==='achieved'||confirmedTaskFindings(task).length>0)&&<TaskOutcomeSummary key={task.id} task={task} onViewFindings={onViewFindings}/>}
-  {task.goal_review?.status!=='achieved'&&(taskHasValidationGaps(task)||task.goal_review)&&<section aria-label="验收目标与阻塞" className="acceptance-note">
-   <strong>{task.goal_review?.closed_no_work?'已完成（验收未满足）':task.goal_review?.status==='blocked'?'验收条件待满足':task.status==='blocked'||task.status==='completed'&&taskHasValidationGaps(task)?'执行结束，但验证存在阻塞':task.status==='waiting_user'?'验收等待人工条件':'验收目标尚未达成'}</strong>
-   <p>{task.goal_review?.summary||task.validation?.summary||'仍有验证条件或证据缺口，请查看逐项结果。'}</p>
-   {!!task.goal_review?.next_actions?.length&&<ul>{task.goal_review.next_actions.map((action,index)=><li key={index}>{action}</li>)}</ul>}
-  </section>}
+  {task.goal_review?.status!=='achieved'&&(taskHasValidationGaps(task)||task.goal_review)&&(()=>{
+   const rawSummary=task.goal_review?.summary||task.validation?.summary||'仍有验证条件或证据缺口，请查看逐项结果。'
+   const concise=plainHumanText(rawSummary,130)
+   const hasFull=rawSummary.trim()!==concise.trim()
+   const isBlocked=task.goal_review?.status==='blocked'||task.status==='blocked'
+   return <section aria-label="验收目标与阻塞" className="acceptance-note">
+    <strong>{task.goal_review?.closed_no_work?'已完成（验收未满足）':task.goal_review?.status==='blocked'?'验收条件待满足':task.status==='blocked'||task.status==='completed'&&taskHasValidationGaps(task)?'执行结束，但验证存在阻塞':task.status==='waiting_user'?'验收等待人工条件':'验收目标尚未达成'}</strong>
+    {isBlocked&&<p className="acceptance-plain-hint">说明：任务已测完当前环境能覆盖的路线；“受阻 / 条件待满足”不是报错，而是缺少外部前提（如可控域名、测试账号或调试环境），暂无法继续实测。</p>}
+    <p>{concise}</p>
+    {!!task.goal_review?.next_actions?.length&&<ul>{task.goal_review.next_actions.slice(0,4).map((action,index)=><li key={index}>{plainHumanText(action,120)}</li>)}</ul>}
+    {hasFull&&<details className="acceptance-raw-details"><summary>查看完整技术说明</summary><p>{rawSummary}</p></details>}
+   </section>
+  })()}
   {native&&task.validation&&task.status!=='completed'&&<TaskGoalEditor key={task.id} task={task}/>}
   <dl className="task-execution-facts">
    <div className="task-fact-sample"><dt><Icon name="box" size={14}/>测试样本</dt><dd>{sampleId?<><strong>{sample?.name||sampleId}</strong>{sample?.sha256&&<code className="task-fact-hash" title={`SHA256 ${sample.sha256}`}>SHA256 {sample.sha256}</code>}</>:<span className="task-fact-empty">未记录</span>}</dd></div>

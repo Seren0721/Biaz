@@ -140,6 +140,7 @@ func applyGoalReviewTx(tx *sql.Tx, t *Task, q *QueueEntry, run RuntimeRun, propo
 	if q.Status == "completed" && closedWithoutAcceptance(*t) && run.ID != "" && t.GoalReview.RunID == run.ID {
 		return nil
 	}
+	beforeMerge := len(t.Validation.Candidates)
 	if err := mergeGoalCandidatesTx(tx, t); err != nil {
 		return err
 	}
@@ -153,6 +154,9 @@ func applyGoalReviewTx(tx *sql.Tx, t *Task, q *QueueEntry, run RuntimeRun, propo
 		review = *proposed
 		review.ClosedNoWork = false
 		review.ReviewOnly = false
+		if strings.TrimSpace(review.GoalHash) == "" && !slices.ContainsFunc(t.Evidence, func(e Evidence) bool { return e.Kind == "goal_revision" }) {
+			review.GoalHash = taskGoalHash(*t)
+		}
 	}
 	fundamental := review.GoalHash == taskGoalHash(*t) && strings.TrimSpace(review.Summary) != "" && len(review.Summary) <= 4000 && len(review.Criteria) > 0 && len(review.Criteria) <= 64 && slices.Contains([]string{"achieved", "continue", "waiting_user", "blocked"}, review.Status) && len(review.NextActions) <= 24 && len(review.RetryCandidateIDs) <= 64
 	for _, action := range review.NextActions {
@@ -291,7 +295,7 @@ func applyGoalReviewTx(tx *sql.Tx, t *Task, q *QueueEntry, run RuntimeRun, propo
 			gaps = append(gaps, "本轮动态验证受阻")
 		}
 		if mobileValidation(*t) {
-			if uiCount == 0 {
+			if uiCount == 0 && !goalHasNonUIExploitProof(*t, review) && !goalHasVerifiedDeepLinkProof(*t) {
 				gaps = append(gaps, "缺任务App/受控浏览器真实交互及前后观察，或绑定本任务探针且已观察页面到达的open_url投递证据")
 			}
 		}
@@ -356,6 +360,19 @@ func applyGoalReviewTx(tx *sql.Tx, t *Task, q *QueueEntry, run RuntimeRun, propo
 	if valid && !review.ReviewOnly && review.Status == "continue" && goalOnlyBlockedPrerequisites(*t, review) {
 		review.Status = "blocked"
 		review.Summary = truncateText(review.Summary+"；宿主复核：仅剩当前不可执行的验收条件，已暂停调度；已复现候选与证据保留", 4000)
+	}
+	// When closing the task as blocked without scheduling another validation round,
+	// do not leave brand-new unattempted closing-time intel notes stranded as
+	// forever-pending ghost candidates.
+	if review.Status == "blocked" && len(t.Validation.Candidates) > beforeMerge {
+		kept := make([]ValidationCandidate, 0, len(t.Validation.Candidates))
+		kept = append(kept, t.Validation.Candidates[:beforeMerge]...)
+		for _, c := range t.Validation.Candidates[beforeMerge:] {
+			if c.Status != "pending" || c.AttemptID != "" {
+				kept = append(kept, c)
+			}
+		}
+		t.Validation.Candidates = kept
 	}
 	review.GoalHash = taskGoalHash(*t)
 	review.RunID, review.UpdatedAt = run.ID, now()
@@ -482,12 +499,109 @@ func goalHasRecordedDynamicProof(t Task, review GoalReview) bool {
 			continue
 		}
 		for _, candidate := range t.Validation.Candidates {
-			if candidate.Status == "reproduced" && sharedEvidence(candidate.EvidenceIDs, criterion.EvidenceIDs) {
+			if candidate.Status == "reproduced" && sharedEvidence(candidateEvidenceSet(t, candidate), criterion.EvidenceIDs) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// goalHasNonUIExploitProof returns true when a mobile task has already proved a
+// real non-UI exploitable impact (such as ContentProvider file read, exported
+// Service/Broadcast RCE, or server-side authorization bypass) backed by host
+// command/traffic evidence shared with a reproduced candidate, and no met
+// criterion claims browser/WebView delivery.
+func goalHasNonUIExploitProof(t Task, review GoalReview) bool {
+	if t.Validation == nil {
+		return false
+	}
+	for _, criterion := range review.Criteria {
+		if criterion.Status == "met" && criterion.Kind == "delivery" {
+			return false
+		}
+	}
+	nonUICategories := map[string]bool{
+		"code_execution":         true,
+		"arbitrary_file_read":    true,
+		"arbitrary_file_write":   true,
+		"privilege_escalation":   true,
+		"authorization_bypass":   true,
+		"information_disclosure": true,
+		"data_tampering":         true,
+		"denial_of_service":      true,
+	}
+	for _, criterion := range review.Criteria {
+		if criterion.Status != "met" || criterion.Kind != "impact" || criterion.Outcome != "exploitable" || !nonUICategories[criterion.ImpactCategory] {
+			continue
+		}
+		for _, candidate := range t.Validation.Candidates {
+			if candidate.Status != "reproduced" {
+				continue
+			}
+			candRefs := candidateEvidenceSet(t, candidate)
+			if !sharedEvidence(candRefs, criterion.EvidenceIDs) {
+				continue
+			}
+			for _, ref := range criterion.EvidenceIDs {
+				if slices.Contains(candRefs, ref) && (strings.HasPrefix(ref, "flow_") || slices.ContainsFunc(t.Commands, func(cmd CommandObservation) bool { return cmd.ID == ref && cmd.ExitCode != nil })) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func goalHasVerifiedDeepLinkProof(t Task) bool {
+	for _, attempt := range t.ValidationAttempts {
+		if attempt.Status == "reproduced" && attempt.Proof != nil && attempt.Proof.Kind == "custom_page" && attempt.Proof.PageEvidenceID != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// candidateEvidenceSet returns all host-owned evidence IDs attributable to a
+// validation candidate, including its attempt's raw refs, custom-page proof
+// receipt/refs, and the host-generated validation_attempt summary record.
+func candidateEvidenceSet(t Task, c ValidationCandidate) []string {
+	out := make([]string, 0, len(c.EvidenceIDs)+6)
+	add := func(ref string) {
+		if ref != "" && !slices.Contains(out, ref) {
+			out = append(out, ref)
+		}
+	}
+	for _, ref := range c.EvidenceIDs {
+		add(ref)
+	}
+	if attempt := findAttempt(&t, c.AttemptID); attempt != nil {
+		for _, ref := range attempt.EvidenceIDs {
+			add(ref)
+		}
+		if attempt.Proof != nil {
+			add(validationProofEvidenceID(attempt.ID))
+			add(attempt.Proof.PageEvidenceID)
+			add(attempt.Proof.DeliveryEvidenceID)
+			add(attempt.Proof.RequestEvidenceID)
+			for _, ref := range attempt.Proof.ConfirmationEvidenceIDs {
+				add(ref)
+			}
+		}
+	}
+	expectedTitle := "动态验证 · " + c.Title
+	for _, ev := range t.Evidence {
+		if ev.Kind != "validation_attempt" || ev.Title != expectedTitle {
+			continue
+		}
+		for _, ref := range c.EvidenceIDs {
+			if ref != "" && strings.Contains(ev.Content, ref) {
+				add(ev.ID)
+				break
+			}
+		}
+	}
+	return out
 }
 
 // A model cannot request another round merely to wait for an unavailable
@@ -535,6 +649,7 @@ func promoteConfirmedFindings(t *Task) bool {
 		return false
 	}
 	promoted := false
+	unmatched := []string{}
 	for _, criterion := range t.GoalReview.Criteria {
 		if t.GoalReview.Status != "achieved" && !criterion.hasSemantics() {
 			continue
@@ -552,7 +667,7 @@ func promoteConfirmedFindings(t *Task) bool {
 		severity := baseSeverity
 		highestCandidateSeverity := "info"
 		for _, c := range t.Validation.Candidates {
-			if c.Status != "reproduced" || !sharedEvidence(c.EvidenceIDs, criterion.EvidenceIDs) {
+			if c.Status != "reproduced" || !sharedEvidence(candidateEvidenceSet(*t, c), criterion.EvidenceIDs) {
 				continue
 			}
 			if attempt := findAttempt(t, c.AttemptID); attempt != nil && attempt.Proof != nil {
@@ -575,6 +690,7 @@ func promoteConfirmedFindings(t *Task) bool {
 			}
 		}
 		if len(contributing) == 0 {
+			unmatched = append(unmatched, confirmedFindingTitle(criterion.Requirement))
 			continue
 		}
 		rating := "定级依据：" + ratingSource + "；基础等级=" + baseSeverity + "；贡献候选最高=" + highestCandidateSeverity + "；最终等级=" + severity
@@ -636,6 +752,18 @@ func promoteConfirmedFindings(t *Task) bool {
 			note = summary + "；" + note
 		}
 		t.GoalReview.Summary = truncateText(note, 4000)
+	}
+	if len(unmatched) > 0 && !strings.Contains(t.GoalReview.Summary, "宿主未升格提示") {
+		hint := "宿主未升格提示：以下可利用影响条目未匹配到共用同一宿主证据 ID 的已复现（reproduced）候选（" + strings.Join(unmatched, "、") + "）——请核对对应候选是否已提交 validation_record(reproduced) 且在 criteria.evidence_ids 中引用相同 command_/flow_/probe_event_ ID"
+		if summary := strings.TrimRight(strings.TrimSpace(t.GoalReview.Summary), "。；;，, "); summary != "" {
+			t.GoalReview.Summary = truncateText(summary+"；"+hint, 4000)
+		} else {
+			t.GoalReview.Summary = truncateText(hint, 4000)
+		}
+		if t.GoalReview.Status == "continue" && len(t.GoalReview.NextActions) < 24 {
+			t.GoalReview.NextActions = append(t.GoalReview.NextActions, truncateText("补齐未升格影响条目的共享证据关联："+strings.Join(unmatched, "、")+"（确保对应候选已 validation_record(reproduced) 且 criteria.evidence_ids 与候选共用同一原始证据 ID）", 2000))
+		}
+		event(t, "finding_promotion_unmatched", hint)
 	}
 	return promoted
 }
@@ -754,8 +882,17 @@ func mergeGoalCandidatesTx(tx *sql.Tx, t *Task) error {
 			seen[ref] = true
 		}
 	}
+	terminalAttempts := map[string]bool{}
+	for _, attempt := range t.ValidationAttempts {
+		if validationTerminal(attempt.Status) && attempt.ID != "" {
+			terminalAttempts[attempt.ID] = true
+		}
+	}
 	for _, c := range candidates {
 		if seen[c.FindingID] || c.Hypothesis != nil && seen[c.Hypothesis.SourceID] {
+			continue
+		}
+		if c.SourceKind == "intelligence" && validationClosureNoteTx(tx, c.SourceID, terminalAttempts) {
 			continue
 		}
 		seen[c.FindingID] = true
@@ -763,6 +900,28 @@ func mergeGoalCandidatesTx(tx *sql.Tx, t *Task) error {
 		t.Validation.Candidates = append(t.Validation.Candidates, c)
 	}
 	return nil
+}
+
+// validationClosureNoteTx returns true when an intelligence record was written
+// by dynamic-validator solely as a closing summary referencing already-terminal
+// validation attempts (without declaring a new research weak_signal/capability).
+func validationClosureNoteTx(tx *sql.Tx, intelID string, terminalAttempts map[string]bool) bool {
+	if intelID == "" || len(terminalAttempts) == 0 {
+		return false
+	}
+	var source, researchKind string
+	if err := tx.QueryRow(`SELECT coalesce(json_extract(body,'$.source'),''), coalesce(json_extract(body,'$.research.kind'),'') FROM intelligence WHERE id=?`, intelID).Scan(&source, &researchKind); err != nil {
+		return false
+	}
+	if strings.TrimSpace(researchKind) != "" || !strings.HasPrefix(strings.ToLower(strings.TrimSpace(source)), "dynamic-validator") {
+		return false
+	}
+	for attemptID := range terminalAttempts {
+		if strings.Contains(source, attemptID) {
+			return true
+		}
+	}
+	return false
 }
 func taskGoalEvidenceTx(tx *sql.Tx, t Task, ref string) bool {
 	for _, e := range t.Evidence {

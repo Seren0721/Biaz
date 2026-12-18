@@ -68,9 +68,42 @@ func Estimate(v any) int {
 func Budget(window, output int) int { return window - output - max(256, window/20) }
 
 // Microcompact keeps recent tool results intact; original results remain in the event archive.
+// To preserve upstream prefix KV-cache hits (DeepSeek, OpenAI, Anthropic) across
+// consecutive turns, aged oversized results are archived in batches once at least
+// 3 items or 16 KiB accumulate outside the recent 5-result window, rather than
+// mutating mid-conversation history on every single turn.
 func Microcompact(messages []contract.Message) ([]contract.Message, bool) {
+	const (
+		recentProtectedTools = 5
+		oversizedToolBytes   = 4096
+		batchTriggerCount    = 3
+		batchTriggerBytes    = 16384
+	)
+	remaining := recentProtectedTools
+	pendingCount := 0
+	pendingBytes := 0
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Role != "tool" {
+			continue
+		}
+		if remaining > 0 {
+			remaining--
+			continue
+		}
+		if len(messages[i].Text) > oversizedToolBytes || messages[i].Content != nil {
+			pendingCount++
+			size := len(messages[i].Text)
+			if messages[i].Content != nil {
+				size = max(size, Estimate(messages[i])*2)
+			}
+			pendingBytes += size
+		}
+	}
+	if pendingCount < batchTriggerCount && pendingBytes < batchTriggerBytes {
+		return messages, false
+	}
 	out := append([]contract.Message(nil), messages...)
-	remaining := 5
+	remaining = recentProtectedTools
 	changed := false
 	for i := len(out) - 1; i >= 0; i-- {
 		if out[i].Role != "tool" {
@@ -80,7 +113,7 @@ func Microcompact(messages []contract.Message) ([]contract.Message, bool) {
 			remaining--
 			continue
 		}
-		if len(out[i].Text) > 4096 || out[i].Content != nil {
+		if len(out[i].Text) > oversizedToolBytes || out[i].Content != nil {
 			out[i].Text = "工具结果已归档，call_id=" + out[i].CallID + "。使用session_history按此ID检索原文。"
 			out[i].Content = nil
 			changed = true

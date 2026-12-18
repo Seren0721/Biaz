@@ -39,7 +39,7 @@ it('opens the derived result folder through the task endpoint',async()=>{
  expect(screen.queryByText(/历史分析材料/)).not.toBeInTheDocument()
 })
 
-it('automatically shows current host observations for a blocked task without generating a report', async () => {
+it('automatically shows current host observations for a blocked task without generating a report, while allowing manual export', async () => {
  const fetcher = vi.fn(async (input: RequestInfo | URL) => ({
   ok: true,
   json: async () => String(input).endsWith('/api/runtime/status')
@@ -47,11 +47,13 @@ it('automatically shows current host observations for a blocked task without gen
    : {task_id: task.id, markdown: '已记录一项待确认观察'},
  }))
  vi.stubGlobal('fetch', fetcher)
- const generate = vi.fn()
+ const generate = vi.fn().mockResolvedValue(undefined)
  render(<TaskReportDelivery task={{...task, status: 'blocked'}} generate={generate}/>)
  expect(await screen.findByText('已记录一项待确认观察')).toBeInTheDocument()
  expect(generate).not.toHaveBeenCalled()
  expect(fetcher.mock.calls.map(([path])=>String(path))).toEqual(['/api/runtime/status', '/api/tasks/task-report/report/summary'])
+ fireEvent.click(await screen.findByRole('button', {name: '生成 MD 与 Word'}))
+ expect(generate).toHaveBeenCalledOnce()
 })
 
 it('renders report tables as tables in the published report and the current summary', async () => {
