@@ -9,7 +9,7 @@ import type {TaskSummary,Project} from './types'
 import { Icon } from './Icon'
 import { ActionButton, ConfirmDeviceDialog, IntegrationEmpty, IntegrationError, IntegrationHeading, IntegrationLoading } from './IntegrationUI'
 
-export type Device = { name?:string; avd_name?:string; device_name?:string; serial: string; platform: 'android'; state: 'online' | 'offline' | 'unauthorized' | 'unknown'; model: string; android_version: string; emulator: boolean; root_status: 'root' | 'shell' | 'unknown'; registered: boolean }
+export type Device = { provider?:string; instance_name?:string; name?:string; avd_name?:string; device_name?:string; serial: string; platform: 'android'; state: 'online' | 'offline' | 'unauthorized' | 'unknown'; model: string; android_version: string; emulator: boolean; root_status: 'root' | 'shell' | 'unknown'; registered: boolean }
 export type Inventory = { adb_available: boolean; adb_error?: string; devices: Device[]; updated_at: string }
 export type LocalEmulator = { name: string; running: boolean; serial?: string; state?: string; launching?: boolean; error?: string }
 export type LocalEmulators = { available: boolean; error?: string; emulators: LocalEmulator[] }
@@ -33,6 +33,11 @@ export default function DevicesPage({projectId,taskId,readOnly=false,tasks=[],pr
  const [renaming,setRenaming]=useState<Device>(),[deviceName,setDeviceName]=useState(''),[renameError,setRenameError]=useState('')
   const active = useRef(false)
   const inFlight = useRef(false)
+  const [autoDetect,setAutoDetect]=useState(()=>{try{return localStorage.getItem('baiz.autoDetectMuMu')==='true'}catch{return false}})
+  const [detecting,setDetecting]=useState(false)
+  const [detection,setDetection]=useState('')
+  const detectingRef=useRef(false)
+  const detectionGeneration=useRef(0)
   const refresh = useCallback(async () => {
     if (inFlight.current) return
     inFlight.current = true
@@ -47,6 +52,31 @@ export default function DevicesPage({projectId,taskId,readOnly=false,tasks=[],pr
     inFlight.current = false
   }, [suffix])
   useEffect(() => { active.current = true; void refresh(); const timer = window.setInterval(() => void refresh(), 6000); return () => { active.current = false; clearInterval(timer) } }, [refresh])
+
+  useEffect(()=>{
+    const generation=++detectionGeneration.current
+    if(!autoDetect||readOnly)return
+    let stopped=false
+    const controller=new AbortController()
+    let timer:ReturnType<typeof setTimeout>
+    async function detect(){
+      if(stopped)return
+      if(detectingRef.current){timer=setTimeout(()=>void detect(),1000);return}
+      detectingRef.current=true;setDetecting(true)
+      try{
+        const result=await api<{instances:{name:string;serial?:string;status:string;error?:string}[]}>('/api/devices/discover-mumu',{},'POST',controller.signal)
+        if(!stopped&&generation===detectionGeneration.current){
+          const online=result.instances.filter(item=>['connected','already_connected'].includes(item.status))
+          const failures=result.instances.filter(item=>item.status==='failed')
+          setDetection('MuMu：'+online.length+' 台在线'+(failures.length?'；'+failures.map(item=>item.name+'：'+item.error).join('；'):result.instances.length===0?'，未发现实例':''))
+          await refresh()
+        }
+      }catch(error){if(!stopped)setDetection(errorText(error))}
+      finally{detectingRef.current=false;if(generation===detectionGeneration.current)setDetecting(false);if(!stopped)timer=setTimeout(()=>void detect(),15000)}
+    }
+    void detect()
+    return()=>{stopped=true;controller.abort();clearTimeout(timer);setDetecting(false)}
+  },[autoDetect,readOnly,refresh])
 
   async function register(device: Pick<Device,'serial'|'model'|'name'>) {
     setBusy(`register-${device.serial}`); setActionError(''); setNotice('')
@@ -91,14 +121,15 @@ export default function DevicesPage({projectId,taskId,readOnly=false,tasks=[],pr
   const devices = inventory?.devices || []
   const registered=devices.filter(device=>device.registered),discovered=devices.filter(device=>!device.registered)
   function card(device:Device){return <article className="device-card" key={device.serial}>
-   <div className="device-card-heading"><div className={`square-icon ${device.emulator?'teal':'violet'}`}><Icon name={device.emulator?'code':'phone'}/></div><div><h3>{deviceDisplayName(device)}</h3><span>{device.emulator?'Android 模拟器':'Android 真机'}{device.android_version?` · Android ${device.android_version}`:''}</span></div><span className={`device-state state-${device.state}`}><i/>{stateNames[device.state]}</span></div>
-   <dl className="device-facts"><div><dt>{device.emulator?'镜像名称':'设备名称'}</dt><dd>{device.emulator?(device.avd_name||'未获取，设备上线后刷新'):(device.device_name||device.model||'未知')}</dd></div><div><dt>设备序列号</dt><dd><code>{device.serial}</code></dd></div><div><dt>设备型号</dt><dd>{device.model||'未知'}</dd></div><div><dt>adbd 身份</dt><dd>{device.root_status==='root'?'Root':device.root_status==='shell'?'Shell':'未知'}</dd></div></dl>
+   <div className="device-card-heading"><div className={`square-icon ${device.emulator?'teal':'violet'}`}><Icon name={device.emulator?'code':'phone'}/></div><div><h3>{deviceDisplayName(device)}</h3><span>{device.provider==='mumu'?'MuMu 模拟器':device.emulator?'Android 模拟器':'Android 真机'}{device.android_version?` · Android ${device.android_version}`:''}</span></div><span className={`device-state state-${device.state}`}><i/>{stateNames[device.state]}</span></div>
+   <dl className="device-facts">{device.provider==='mumu'&&device.instance_name&&<div><dt>MuMu 实例名称</dt><dd>{device.instance_name}</dd></div>}{device.provider==='mumu'&&device.name&&<div><dt>Baiz 别名</dt><dd>{device.name}</dd></div>}<div><dt>{device.emulator?'镜像名称':'设备名称'}</dt><dd>{device.emulator?(device.avd_name||'未获取，设备上线后刷新'):(device.device_name||device.model||'未知')}</dd></div><div><dt>设备序列号</dt><dd><code>{device.serial}</code></dd></div><div><dt>设备型号</dt><dd>{device.model||'未知'}</dd></div><div><dt>adbd 身份</dt><dd>{device.root_status==='root'?'Root':device.root_status==='shell'?'Shell':'未知'}</dd></div></dl>
    {device.registered&&<DeviceEnvironmentSettings serial={device.serial} emulator={device.emulator} readOnly={readOnly}/>}
-   <div className="device-card-footer"><span>{device.state==='unauthorized'?'请在设备上确认 USB 调试授权':device.state!=='online'?'等待设备上线':device.emulator?'操作前会重新核验模拟器身份':'真实手机不提供 Root 切换'}</span><div className="device-actions">{device.registered?<><ActionButton icon="edit" disabled={readOnly||!!busy} onClick={()=>{setRenaming(device);setDeviceName(deviceDisplayName(device));setRenameError('')}}>修改名称</ActionButton>{device.state==='online'&&device.emulator&&<ActionButton icon={device.root_status==='root'?'lock':'bolt'} disabled={readOnly||!!busy} onClick={()=>setConfirmation(device)}>{device.root_status==='root'?'取消 Root':'一键 Root'}</ActionButton>}<ActionButton icon="trash" className="danger" aria-label={`删除设备 ${deviceDisplayName(device)}`} disabled={readOnly||!!busy} onClick={()=>{setDeleting(device);setDeleteError('')}}>删除设备</ActionButton></>:<ActionButton icon="plus" disabled={readOnly||!!busy||device.state!=='online'} onClick={()=>void register(device)}>{busy===`register-${device.serial}`?'注册中…':'注册设备'}</ActionButton>}</div></div>
+   <div className="device-card-footer"><span>{device.state==='unauthorized'?'请在设备上确认 USB 调试授权':device.state!=='online'?'等待设备上线':device.emulator?'操作前会重新核验模拟器身份':device.provider==='mumu'?'MuMu 权限在模拟器设置中管理':'真实手机不提供 Root 切换'}</span><div className="device-actions">{device.registered?<><ActionButton icon="edit" disabled={readOnly||!!busy} onClick={()=>{setRenaming(device);setDeviceName(deviceDisplayName(device));setRenameError('')}}>修改名称</ActionButton>{device.state==='online'&&device.emulator&&<ActionButton icon={device.root_status==='root'?'lock':'bolt'} disabled={readOnly||!!busy} onClick={()=>setConfirmation(device)}>{device.root_status==='root'?'取消 Root':'一键 Root'}</ActionButton>}<ActionButton icon="trash" className="danger" aria-label={`删除设备 ${deviceDisplayName(device)}`} disabled={readOnly||!!busy} onClick={()=>{setDeleting(device);setDeleteError('')}}>删除设备</ActionButton></>:<ActionButton icon="plus" disabled={readOnly||!!busy||device.state!=='online'} onClick={()=>void register(device)}>{busy===`register-${device.serial}`?'注册中…':'注册设备'}</ActionButton>}</div></div>
   </article>}
   return <>
     <IntegrationHeading eyebrow="DEVICES & EMULATORS" title="设备与模拟器" description="连接真机、安装 Android 模拟器，统一管理本机测试设备。" action={<ActionButton icon="refresh" disabled={refreshing || !!busy} onClick={() => void refresh()}>{refreshing ? '刷新中…' : '刷新设备'}</ActionButton>}/>
     {actionError && <IntegrationError>{actionError}</IntegrationError>}
+    <div className="integration-capability"><div><label><input type="checkbox" role="switch" checked={autoDetect} disabled={readOnly} onChange={event=>{const enabled=event.target.checked;setAutoDetect(enabled);setDetection('');try{localStorage.setItem('baiz.autoDetectMuMu',String(enabled))}catch{/* Storage may be unavailable. */}}}/> 自动探测在线设备</label><p>开启后，在此页面每 15 秒探测并连接已运行的 MuMu 实例，连接后可在下方注册设备。设置保存在当前浏览器。</p>{autoDetect&&<p role="status">{detecting?'正在探测 MuMu…':detection||'等待探测'}</p>}</div></div>
     {notice && <div className="integration-notice" role="status"><Icon name="check" size={17}/>{notice}</div>}
     <EmulatorManager emulators={emulators} loading={loading} error={emulatorError} readOnly={readOnly} busy={!!busy} onLaunch={emulator=>void launch(emulator)} onRefresh={()=>void refresh()} registeredDevices={<section className="sdk-device-section" aria-label="已注册设备">
      <div className="sdk-list-heading"><h3>已注册设备</h3><span>{registered.length} 台设备</span></div>

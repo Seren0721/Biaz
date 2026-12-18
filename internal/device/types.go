@@ -8,6 +8,8 @@ import (
 )
 
 type Device struct {
+	Provider       string `json:"provider,omitempty"`
+	InstanceName   string `json:"instance_name,omitempty"`
 	AVDName        string `json:"avd_name,omitempty"`
 	DeviceName     string `json:"device_name,omitempty"`
 	Name           string `json:"name,omitempty"`
@@ -61,6 +63,7 @@ type Launcher interface {
 type Resolver func(tool, configured string) (string, error)
 
 type Options struct {
+	MuMuBinary         string
 	DownloadPolicy     func() (downloads.Policy, error)
 	ADBBinary          string
 	EmulatorBinary     string
