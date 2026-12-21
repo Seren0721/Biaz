@@ -33,6 +33,7 @@ type APIError struct {
 	Phase, Code, Message, ProviderCode string
 	HTTPStatus                         int
 	Retryable                          bool
+	RetriesExhausted                   bool
 	RetryAfter                         time.Duration
 }
 
@@ -151,6 +152,10 @@ func httpError(status int, header http.Header, body []byte, secret, baseURL stri
 	case 404:
 		e.Code = "model_not_found"
 		e.Message = "模型或 API 路径不存在"
+	case 408:
+		e.Code = "request_timeout"
+		e.Message = "模型服务请求超时"
+		e.Retryable = true
 	case 429:
 		e.Code = "rate_limit_exceeded"
 		e.Message = "模型服务限流或配额受限"
@@ -158,6 +163,10 @@ func httpError(status int, header http.Header, body []byte, secret, baseURL stri
 	case 500, 502, 503, 504:
 		e.Code = "server_error"
 		e.Message = "模型服务暂时不可用"
+		e.Retryable = true
+	case 529:
+		e.Code = "overloaded_error"
+		e.Message = "模型服务当前负载过高，请稍后重试"
 		e.Retryable = true
 	}
 	var value struct {
@@ -176,6 +185,11 @@ func httpError(status int, header http.Header, body []byte, secret, baseURL stri
 		classification := strings.ToLower(code + " " + value.Error.Type)
 		if category, message, retryable, known := InterpretProviderError(baseURL, status, code); known {
 			e.Code, e.Message, e.Retryable = category, message, retryable
+		}
+		if strings.Contains(classification, "overloaded_error") || strings.Contains(classification, "server_busy") {
+			e.Code = "overloaded_error"
+			e.Message = "模型服务当前负载过高，请稍后重试"
+			e.Retryable = true
 		}
 		if strings.Contains(classification, "insufficient_quota") || strings.Contains(classification, "quota_exceeded") {
 			e.Code = "quota_exceeded"
@@ -221,13 +235,14 @@ func httpError(status int, header http.Header, body []byte, secret, baseURL stri
 		}
 	}
 	if seconds, err := strconv.ParseInt(header.Get("Retry-After"), 10, 64); err == nil && seconds > 0 {
-		if seconds > 3 {
-			e.RetryAfter = 4 * time.Second
-		} else {
-			e.RetryAfter = time.Duration(seconds) * time.Second
+		if seconds > 600 {
+			seconds = 600
 		}
+		e.RetryAfter = time.Duration(seconds) * time.Second
 	} else if until, err := http.ParseTime(header.Get("Retry-After")); err == nil {
-		e.RetryAfter = time.Until(until)
+		if wait := time.Until(until); wait > 0 {
+			e.RetryAfter = wait
+		}
 	}
 	return e
 }

@@ -219,6 +219,7 @@ func (rt *RuntimeIntegration) completeUnpack(taskID, stateID string, result unpa
 			t.Unpack.ArtifactSampleID = result.Artifact.ID
 		}
 		t.PackingReview = ""
+		appendUnpackLog(t.Unpack, UnpackLog{Source: "host", Level: "success", Title: "脱壳完成", Detail: message})
 		event(&t, "unpack_completed", message)
 		return save(tx, "task", taskID, t)
 	})
@@ -239,11 +240,13 @@ func (rt *RuntimeIntegration) completeUnpack(taskID, stateID string, result unpa
 				return nil
 			}
 			t.Unpack.Error = "脱壳已完成，但自动恢复失败：" + err.Error()
+			appendUnpackLog(t.Unpack, UnpackLog{Source: "host", Level: "warn", Title: "自动恢复任务失败", Detail: err.Error()})
 			event(&t, "unpack_resume_failed", t.Unpack.Error)
 			return save(tx, "task", taskID, t)
 		})
 		return
 	}
+	rt.unpackLog(taskID, stateID, UnpackLog{Source: "host", Level: "success", Title: "主任务已自动恢复", Detail: "客户端静态分析将使用脱壳样本"})
 	rt.unpackEvent(taskID, "unpack_stage", "任务已自动恢复，客户端静态分析将使用脱壳样本")
 }
 

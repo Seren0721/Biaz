@@ -49,19 +49,32 @@ func managedToolBin() string {
 	return filepath.Join(root, "bin")
 }
 
-// toolSearchPath puts Baiz-managed tools and the SDK's platform-tools /
-// emulator directories before the host PATH so shell commands launched by an
-// agent resolve the same executables as detection.
+// toolSearchPath puts Baiz-managed tools, Android SDK tool directories,
+// user-configured custom tool directories, and common host tool directories on
+// the agent PATH so shell commands resolve the same executables as detection.
 func toolSearchPath() string {
 	parts := []string{}
+	seen := map[string]bool{}
+	add := func(dir string) {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			return
+		}
+		key := toolPathKey(filepath.Clean(dir))
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		parts = append(parts, dir)
+	}
 	if bin := managedFridaBin(); bin != "" {
-		parts = append(parts, bin)
+		add(bin)
 	}
 	if binary := managedUV(); binary != "" {
-		parts = append(parts, filepath.Dir(binary))
+		add(filepath.Dir(binary))
 	}
 	if bin := managedToolBin(); bin != "" {
-		parts = append(parts, bin)
+		add(bin)
 	}
 	for _, root := range androidSDKRoots() {
 		if root == "" {
@@ -70,12 +83,26 @@ func toolSearchPath() string {
 		for _, name := range []string{"platform-tools", "emulator"} {
 			dir := filepath.Join(root, name)
 			if info, err := os.Stat(dir); err == nil && info.IsDir() {
-				parts = append(parts, dir)
+				add(dir)
 			}
 		}
 	}
+	if buildDirs := androidBuildToolDirs(); len(buildDirs) > 0 {
+		add(buildDirs[0])
+	}
+	if apkanalyzer := findApkanalyzer(); apkanalyzer != "" {
+		add(filepath.Dir(apkanalyzer))
+	}
+	for _, dir := range expandCustomToolPaths(CustomToolPaths()).binDirs {
+		add(dir)
+	}
 	if path := os.Getenv("PATH"); path != "" {
-		parts = append(parts, path)
+		for _, item := range filepath.SplitList(path) {
+			add(item)
+		}
+	}
+	for _, dir := range commonHostToolDirs() {
+		add(dir)
 	}
 	return strings.Join(parts, string(os.PathListSeparator))
 }
@@ -84,6 +111,9 @@ func androidSDKRoots() []string {
 	roots := []string{}
 	if override, _ := androidSDKRootOverride.Load().(string); override != "" {
 		roots = append(roots, override)
+	}
+	if custom := expandCustomToolPaths(CustomToolPaths()).sdkRoots; len(custom) > 0 {
+		roots = append(roots, custom...)
 	}
 	return append(roots, host.AndroidSDKRoots()...)
 }
@@ -135,6 +165,9 @@ func detectJavaHome() string {
 	if v := strings.TrimSpace(os.Getenv("JAVA_HOME")); v != "" {
 		candidates = append(candidates, v)
 	}
+	if custom := expandCustomToolPaths(CustomToolPaths()).javaHomes; len(custom) > 0 {
+		candidates = append(candidates, custom...)
+	}
 	for _, line := range strings.Split(string(commandOutput(5*time.Second, "java", "-XshowSettings:properties", "-version")), "\n") {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "java.home = ") {
@@ -144,7 +177,46 @@ func detectJavaHome() string {
 	if v := strings.TrimSpace(string(commandOutput(5*time.Second, "/usr/libexec/java_home"))); v != "" && !strings.ContainsAny(v, "\n") {
 		candidates = append(candidates, v)
 	}
+	if runtime.GOOS == "darwin" {
+		candidates = append(candidates,
+			"/opt/homebrew/opt/openjdk",
+			"/usr/local/opt/openjdk",
+			"/Applications/Android Studio.app/Contents/jbr/Contents/Home",
+		)
+	}
+	if runtime.GOOS == "windows" {
+		candidates = append(candidates, windowsJDKCandidates()...)
+	}
 	return firstJavaHome(candidates)
+}
+
+func windowsJDKCandidates() []string {
+	roots := []string{}
+	for _, base := range []string{os.Getenv("ProgramFiles"), os.Getenv("LOCALAPPDATA")} {
+		base = strings.TrimSpace(base)
+		if base == "" {
+			continue
+		}
+		roots = append(roots, filepath.Join(base, "Android", "Android Studio", "jbr"))
+		for _, vendor := range []string{"Java", "Eclipse Adoptium", "Microsoft", "Zulu", "BellSoft"} {
+			vendorDir := filepath.Join(base, vendor)
+			entries, err := os.ReadDir(vendorDir)
+			if err != nil {
+				continue
+			}
+			names := make([]string, 0, len(entries))
+			for _, entry := range entries {
+				if entry.IsDir() {
+					names = append(names, entry.Name())
+				}
+			}
+			sort.Sort(sort.Reverse(sort.StringSlice(names)))
+			for _, name := range names {
+				roots = append(roots, filepath.Join(vendorDir, name))
+			}
+		}
+	}
+	return roots
 }
 
 func firstJavaHome(candidates []string) string {
@@ -213,6 +285,16 @@ func detectCLITools(javaHome string) []ToolStatus {
 		{ID: "aapt", Name: "aapt"}, {ID: "aapt2", Name: "aapt2"}, {ID: "apksigner", Name: "apksigner"}, {ID: "apkanalyzer", Name: "apkanalyzer"},
 	}
 	managed := managedToolBin()
+	customBins := expandCustomToolPaths(CustomToolPaths()).binDirs
+	commonBins := commonHostToolDirs()
+	findInDirs := func(dirs []string, name string) string {
+		for _, dir := range dirs {
+			if candidate := host.FindExecutable(dir, name); candidate != "" {
+				return candidate
+			}
+		}
+		return ""
+	}
 	for i := range tools {
 		if tools[i].ID == "frida" {
 			if bin := managedFridaBin(); bin != "" {
@@ -245,11 +327,19 @@ func detectCLITools(javaHome string) []ToolStatus {
 				continue
 			}
 		}
+		if candidate := findInDirs(customBins, tools[i].ID); candidate != "" {
+			tools[i].Path, tools[i].Available = candidate, true
+			continue
+		}
 		if path, e := exec.LookPath(tools[i].ID); e == nil {
 			if absolute, e := filepath.Abs(path); e == nil {
 				path = absolute
 			}
 			tools[i].Path, tools[i].Available = path, true
+			continue
+		}
+		if candidate := findInDirs(commonBins, tools[i].ID); candidate != "" {
+			tools[i].Path, tools[i].Available = candidate, true
 		}
 	}
 	for i := range tools {

@@ -94,7 +94,7 @@ func (rt *RuntimeIntegration) zeroInjectionDump(ctx context.Context, taskID, sta
 			}
 			if time.Since(lastReport) > 4*time.Second {
 				lastReport = time.Now()
-				rt.unpackDevice(ctx, taskID, stateID, "", "", "", fmt.Sprintf("零注入扫描内存 DEX：已扫描 %d MB，命中 %d 个", scanned>>20, len(result)))
+				rt.unpackDeviceProgress(ctx, taskID, stateID, "", "", "", "zero-injection-scan", fmt.Sprintf("零注入扫描内存 DEX：已扫描 %d MB，命中 %d 个", scanned>>20, len(result)))
 			}
 			if uint64(len(data)) < chunk {
 				// dd stops at an unmapped hole; skip one page and continue.
@@ -415,6 +415,7 @@ func (rt *RuntimeIntegration) prepareZeroInjection(ctx context.Context, taskID, 
 	if err != nil {
 		return 0, err
 	}
+	rt.unpackLog(taskID, stateID, UnpackLog{Source: "host", Level: "info", Title: "目标 App 进程已就绪", Detail: fmt.Sprintf("%s（PID %s）", pkg, pid)})
 	time.Sleep(1500 * time.Millisecond)
 	if !lab.RootAvailable(ctx) {
 		return 0, errors.New("模拟器未获得 root，无法读取 /proc/<pid>/mem；请使用 google_apis（userdebug）镜像")
@@ -433,6 +434,7 @@ func (rt *RuntimeIntegration) prepareZeroInjection(ctx context.Context, taskID, 
 		return 0, err
 	}
 	if len(dex) == 0 {
+		rt.unpackLog(taskID, stateID, UnpackLog{Source: "host", Level: "warn", Title: "零注入未扫描到有效 DEX", Detail: "将尝试准备 Frida 回退通道并交由脱壳 Agent 进一步核查"})
 		return 0, nil
 	}
 	written := []string{}
@@ -451,17 +453,25 @@ func (rt *RuntimeIntegration) prepareZeroInjection(ctx context.Context, taskID, 
 		}
 		written = append(written, name)
 	}
+	totalClasses := totalDexClasses(dex)
+	repairedCount := repairedDexCount(dex)
 	facts := map[string]any{
 		"method":         "zero_injection",
 		"process":        pkg,
 		"pid":            pid,
 		"dex_files":      written,
-		"classes":        totalDexClasses(dex),
-		"repaired_count": repairedDexCount(dex),
+		"classes":        totalClasses,
+		"repaired_count": repairedCount,
 	}
 	raw, _ := json.MarshalIndent(facts, "", "  ")
 	_ = workspaceWrite(root, filepath.Join("unpacked", "host-dump.json"), raw)
-	rt.unpackEvent(taskID, "unpack_stage", fmt.Sprintf("零注入已导出 %d 个 DEX（%d 个类，修复 header %d 个）", len(dex), totalDexClasses(dex), repairedDexCount(dex)))
+	summary := fmt.Sprintf("零注入已导出 %d 个 DEX（%d 个类，修复 header %d 个）", len(dex), totalClasses, repairedCount)
+	_ = rt.updateUnpack(taskID, stateID, func(task *Task, s *UnpackState) {
+		s.DexFiles = append([]string(nil), written...)
+		s.ClassCount = totalClasses
+		appendUnpackLog(s, UnpackLog{Source: "host", Level: "success", Title: "零注入导出内存 DEX 完成", Detail: summary})
+	})
+	rt.unpackEvent(taskID, "unpack_stage", summary)
 	return len(dex), nil
 }
 

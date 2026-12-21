@@ -119,9 +119,9 @@ func (d *runtimeDevice) preloadDebugger() error {
 	if err != nil {
 		return err
 	}
-	// Mirrors get a short bounded attempt each, while the official endpoint may
-	// need several minutes on a throttled link.
-	job, cancel = context.WithTimeout(d.ctx, 6*time.Minute)
+	// Bound total Frida download wait so unreachable networks degrade quickly
+	// instead of holding device preparation hostage.
+	job, cancel = context.WithTimeout(d.ctx, 90*time.Second)
 	defer cancel()
 	path, err := d.rt.fridaBinary(job, version, arch)
 	if err != nil {
@@ -212,6 +212,10 @@ func (d *runtimeDevice) prepareDebugger() error {
 	d.debugMu.Lock()
 	defer d.debugMu.Unlock()
 	if d.fridaArtifact == nil {
+		if d.preloadErr != nil {
+			d.debuggerBlocked(d.preloadErr)
+			return d.preloadErr
+		}
 		d.preparationStage("debugger_resource")
 		if err := d.preloadDebugger(); err != nil {
 			d.debuggerBlocked(err)
@@ -305,6 +309,9 @@ func (d *runtimeDevice) prepareRuntime() error {
 			s.Hook = "blocked"
 			s.HookError = "动态调试环境未就绪"
 		})
+		if !d.localAppReady() {
+			d.waitLocalAppReady(5 * time.Second)
+		}
 		if err := d.appStart(); err != nil {
 			return err
 		}
@@ -348,6 +355,28 @@ func (d *runtimeDevice) prepareRuntime() error {
 				s.HookError = "Hook 尚未确认就绪，观察覆盖有限"
 			})
 			return d.appStart()
+		case <-ticker.C:
+		}
+	}
+}
+
+func (d *runtimeDevice) waitLocalAppReady(timeout time.Duration) bool {
+	if d.localAppReady() {
+		return true
+	}
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	ticker := time.NewTicker(150 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if d.localAppReady() {
+			return true
+		}
+		select {
+		case <-d.ctx.Done():
+			return false
+		case <-deadline.C:
+			return d.localAppReady()
 		case <-ticker.C:
 		}
 	}

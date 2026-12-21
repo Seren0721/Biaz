@@ -32,6 +32,7 @@ type Integrations struct {
 	Devices         *DeviceIntegration
 	AppStore        *AppStoreIntegration
 	Runtime         *RuntimeIntegration
+	Updater         *Updater
 }
 
 func NewHandler(store *Store, webDir, addr string) (http.Handler, error) {
@@ -64,7 +65,7 @@ func NewHandlerWithIntegrations(store *Store, webDir, addr string, integrations 
 		if integrations.Runtime != nil {
 			mode = "native"
 		}
-		reply(w, 200, map[string]string{"status": "ok", "mode": mode, "application": "baiz", "data_id": hostsys.DataIdentity(store.Root)})
+		reply(w, 200, map[string]string{"status": "ok", "mode": mode, "application": "baiz", "version": AppVersion, "data_id": hostsys.DataIdentity(store.Root)})
 	})
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
 		v, e := store.StateFor(r.URL.Query().Get("project_id"), r.URL.Query().Get("task_id"))
@@ -79,6 +80,9 @@ func NewHandlerWithIntegrations(store *Store, webDir, addr string, integrations 
 	store.registerProviderRoutes(mux)
 	store.registerWorkDirectory(mux, integrations.DirectoryPicker)
 	store.registerDownloadSource(mux)
+	if integrations.Updater != nil {
+		integrations.Updater.RegisterRoutes(mux)
+	}
 	if integrations.Runtime != nil {
 		integrations.Runtime.devices = integrations.Devices
 		integrations.Runtime.registerDeviceEnvironmentRoutes(mux)

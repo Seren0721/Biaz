@@ -229,3 +229,78 @@ func TestMicrocompactBatchHysteresisPreservesPrefixCacheUntilThreshold(t *testin
 		t.Fatal("expected next turn after batch freeze to keep prefix intact")
 	}
 }
+
+func TestCompactPreservesLargeParallelToolBatch(t *testing.T) {
+	messages := []contract.Message{{Role: "user", Text: "analyze large apk"}}
+	for i := 0; i < 10; i++ {
+		id := fmt.Sprintf("old_%d", i)
+		messages = append(messages,
+			contract.Message{Role: "assistant", Calls: []contract.Call{{ID: id, Name: "read"}}},
+			contract.Message{Role: "tool", CallID: id, Text: strings.Repeat("o", 1200)},
+		)
+	}
+	// Final assistant turn issues 10 parallel tool calls (> 8 trailing messages).
+	calls := make([]contract.Call, 10)
+	for i := range calls {
+		calls[i] = contract.Call{ID: fmt.Sprintf("batch_%d", i), Name: "read"}
+	}
+	messages = append(messages, contract.Message{Role: "assistant", Calls: calls})
+	for _, c := range calls {
+		messages = append(messages, contract.Message{Role: "tool", CallID: c.ID, Text: strings.Repeat("b", 400)})
+	}
+	p := &summarizer{window: 10000}
+	out, _, err := Compact(context.Background(), p, "rules", messages, nil, 10000, 1000)
+	if err != nil {
+		t.Fatalf("large parallel tool batch should compact older history instead of failing: %v", err)
+	}
+	if len(out) != 1+1+len(calls) || !strings.Contains(out[0].Text, "历史任务资料摘要") || len(out[1].Calls) != len(calls) {
+		t.Fatalf("unexpected compacted batch layout: len=%d", len(out))
+	}
+}
+
+func TestCompactShrinksTrailingWindowWhenEightMessagesExceedBudget(t *testing.T) {
+	// Construct 6 interaction groups where keeping the last 8 messages exceeds the
+	// local budget, while stepping forward to keep the latest group succeeds.
+	messages := []contract.Message{{Role: "user", Text: "objective"}}
+	for i := 0; i < 6; i++ {
+		id := fmt.Sprintf("g_%d", i)
+		size := 6000
+		if i == 5 {
+			size = 1000
+		}
+		messages = append(messages,
+			contract.Message{Role: "assistant", Calls: []contract.Call{{ID: id, Name: "read"}}},
+			contract.Message{Role: "tool", CallID: id, Text: strings.Repeat("d", size)},
+		)
+	}
+	p := &summarizer{window: 12000}
+	out, _, err := Compact(context.Background(), p, "rules", messages, nil, 12000, 1000)
+	if err != nil {
+		t.Fatalf("expected Compact to shrink trailing suffix across group boundaries, got %v", err)
+	}
+	if len(out) < 3 || !strings.Contains(out[0].Text, "历史任务资料摘要") || out[len(out)-1].CallID != "g_5" {
+		t.Fatalf("unexpected output after shrinking suffix: len=%d last=%+v", len(out), out[len(out)-1])
+	}
+}
+
+func TestMicrocompactForceAndRecentToolsFallback(t *testing.T) {
+	// 7 tool outputs of 5KB: hysteresis skips normal Microcompact, but Force archives aged items.
+	messages := []contract.Message{{Role: "user", Text: "objective"}}
+	for i := 0; i < 7; i++ {
+		messages = append(messages, contract.Message{Role: "tool", CallID: fmt.Sprintf("t_%d", i), Text: strings.Repeat("x", 5000)})
+	}
+	if _, changed := Microcompact(messages); changed {
+		t.Fatal("expected normal Microcompact to hold under hysteresis")
+	}
+	forced, changed := MicrocompactForce(messages)
+	if !changed || !strings.Contains(forced[1].Text, "工具结果已归档") || len(forced[len(forced)-1].Text) != 5000 {
+		t.Fatalf("MicrocompactForce failed to flush aged items while keeping recent 5")
+	}
+	trimmed, changed := MicrocompactRecentTools(forced, 4000)
+	if !changed || Estimate(trimmed) > 4000 {
+		t.Fatalf("MicrocompactRecentTools did not shrink below target: changed=%v est=%d", changed, Estimate(trimmed))
+	}
+	if trimmed[0].Text != "objective" {
+		t.Fatal("non-tool message was altered")
+	}
+}

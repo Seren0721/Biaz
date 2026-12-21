@@ -431,3 +431,37 @@ func TestRejectedInputPersistsInterruptedTurn(t *testing.T) {
 		})
 	}
 }
+
+func TestEngineRecoversFromOversizedParallelToolBatchViaRecentToolArchiving(t *testing.T) {
+	modelCalls := 0
+	spec := testSpec(t, modelFunc(func(_ context.Context, r contract.Request, _ func(string) error) (contract.Response, error) {
+		modelCalls++
+		// Compaction request uses the summarization system prompt.
+		if strings.Contains(r.System, "Summarize task data faithfully") {
+			return contract.Response{Text: "已汇总历史检查，继续下一步。", Usage: contract.Usage{Total: 20}}, nil
+		}
+		return contract.Response{Text: "恢复成功并继续执行。", Usage: contract.Usage{Total: 30}}, nil
+	}))
+	spec.ContextWindow = 20000
+	spec.MaxOutput = 1000
+	// Seed history with a prior turn plus a giant 4-tool parallel batch whose
+	// combined tool outputs alone exceed the 20k local window.
+	spec.Snapshot = &contract.Request{
+		Messages: []contract.Message{
+			{Role: "user", Text: "analyze app"},
+			{Role: "assistant", Calls: []contract.Call{{ID: "c1", Name: "workspace_read"}, {ID: "c2", Name: "workspace_read"}, {ID: "c3", Name: "workspace_read"}, {ID: "c4", Name: "workspace_read"}}},
+			{Role: "tool", CallID: "c1", Text: strings.Repeat("A", 14000)},
+			{Role: "tool", CallID: "c2", Text: strings.Repeat("B", 14000)},
+			{Role: "tool", CallID: "c3", Text: strings.Repeat("C", 14000)},
+			{Role: "tool", CallID: "c4", Text: strings.Repeat("D", 14000)},
+		},
+	}
+	spec.Prompt = ""
+	out, err := Run(context.Background(), spec, Callbacks{})
+	if err != nil {
+		t.Fatalf("expected oversized tool batch to auto-archive and recover instead of failing: %v", err)
+	}
+	if out != "恢复成功并继续执行。" || modelCalls < 1 {
+		t.Fatalf("unexpected recovery result: out=%q calls=%d", out, modelCalls)
+	}
+}

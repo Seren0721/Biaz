@@ -251,7 +251,11 @@ func (rt *RuntimeIntegration) runUnpackSDKJob(ctx context.Context, taskID, state
 		}
 		if stage := strings.TrimSpace(current.Progress.Stage); stage != "" && stage != lastStage {
 			lastStage = stage
-			rt.unpackDevice(ctx, taskID, stateID, "", "", "", stage)
+			logID := ""
+			if strings.Contains(stage, "%") {
+				logID = "sdk-progress-" + job.ID
+			}
+			rt.unpackDeviceProgress(ctx, taskID, stateID, "", "", "", logID, stage)
 		}
 		switch current.Status {
 		case "running":
@@ -304,6 +308,10 @@ func (rt *RuntimeIntegration) waitEmulatorRunning(ctx context.Context, name stri
 }
 
 func (rt *RuntimeIntegration) unpackDevice(ctx context.Context, taskID, stateID, name, serial, jobID, stage string) {
+	rt.unpackDeviceProgress(ctx, taskID, stateID, name, serial, jobID, "", stage)
+}
+
+func (rt *RuntimeIntegration) unpackDeviceProgress(ctx context.Context, taskID, stateID, name, serial, jobID, logID, stage string) {
 	if err := ctx.Err(); err != nil {
 		return
 	}
@@ -319,6 +327,7 @@ func (rt *RuntimeIntegration) unpackDevice(ctx context.Context, taskID, stateID,
 		}
 		if stage != "" {
 			s.Stage = stage
+			appendUnpackLog(s, UnpackLog{ID: logID, Source: "host", Level: "info", Title: stage})
 		}
 	})
 }

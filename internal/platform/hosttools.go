@@ -41,7 +41,7 @@ const (
 // defaultGithubMirrors accelerates GitHub downloads from mainland China.
 // BAIZ_GITHUB_MIRROR overrides the comma separated prefixes; set it to "off"
 // to use only official endpoints.
-var defaultGithubMirrors = []string{"https://gh-proxy.com/", "https://ghfast.top/"}
+var defaultGithubMirrors = []string{"https://gh-proxy.org/", "https://gh-proxy.com/", "https://ghfast.top/", "https://hk.gh-proxy.org/"}
 
 var (
 	hostToolsClient = &http.Client{
@@ -132,8 +132,11 @@ func allowedDownloadURLContext(ctx context.Context, u *url.URL) bool {
 		return true
 	}
 	for _, prefix := range githubMirrorsContext(ctx) {
-		if parsed, err := url.Parse(prefix); err == nil && strings.EqualFold(parsed.Hostname(), name) {
-			return true
+		if parsed, err := url.Parse(prefix); err == nil {
+			host := strings.ToLower(parsed.Hostname())
+			if host != "" && (name == host || strings.HasSuffix(name, "."+host)) {
+				return true
+			}
 		}
 	}
 	return false

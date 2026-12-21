@@ -290,14 +290,46 @@ func run(ctx context.Context, s Spec, cb Callbacks, g *team) (output string, err
 		}
 
 		total := agentcontext.Estimate(requestMessages()) + agentcontext.Estimate(requestSystem) + agentcontext.Estimate(defs)
-		if total > agentcontext.Budget(s.ContextWindow, outputBudget)*9/10 {
+		compactionThreshold := agentcontext.Budget(s.ContextWindow, outputBudget) * 9 / 10
+		if total > compactionThreshold {
+			// Flush any aged oversized tool outputs held by batch hysteresis before
+			// paying for an LLM compaction round.
+			if forced, changed := agentcontext.MicrocompactForce(e.state.Messages); changed {
+				e.state.Messages = forced
+				if err = db.Commit(&e.state, "context.microcompacted", map[string]any{"estimated_tokens": agentcontext.Estimate(forced)}); err != nil {
+					return "", err
+				}
+				total = agentcontext.Estimate(requestMessages()) + agentcontext.Estimate(requestSystem) + agentcontext.Estimate(defs)
+			}
+		}
+		if total > compactionThreshold {
 			if err = e.phase("compacting"); err != nil {
 				return "", err
 			}
 			var usage contract.Usage
 			var next []contract.Message
-			next, usage, err = agentcontext.Compact(ctx, diagnosticProvider{e, s.Provider, "compaction"}, requestSystem, e.state.Messages, defs, s.ContextWindow-agentcontext.Estimate(relations), s.MaxOutput)
+			compactWindow := s.ContextWindow - agentcontext.Estimate(relations)
+			next, usage, err = agentcontext.Compact(ctx, diagnosticProvider{e, s.Provider, "compaction"}, requestSystem, e.state.Messages, defs, compactWindow, s.MaxOutput)
 			e.state.Usage.Add(usage)
+			if err != nil {
+				var recentBudget *agentcontext.RecentContextBudgetError
+				if errors.As(err, &recentBudget) {
+					// A giant parallel tool batch can still exceed the local window
+					// even as a single interaction group. Archive oversized tool
+					// results to session_history pointers and retry compaction once
+					// so long tasks do not enter an unrecoverable pause/resume loop.
+					allowedMessages := max(512, recentBudget.InputBudget-recentBudget.SystemTokens-recentBudget.ToolDefinitionTokens-512)
+					if trimmed, changed := agentcontext.MicrocompactRecentTools(e.state.Messages, allowedMessages); changed {
+						e.state.Messages = trimmed
+						if commitErr := db.Commit(&e.state, "context.microcompacted", map[string]any{"estimated_tokens": agentcontext.Estimate(trimmed)}); commitErr != nil {
+							return "", commitErr
+						}
+						var retryUsage contract.Usage
+						next, retryUsage, err = agentcontext.Compact(ctx, diagnosticProvider{e, s.Provider, "compaction"}, requestSystem, e.state.Messages, defs, compactWindow, s.MaxOutput)
+						e.state.Usage.Add(retryUsage)
+					}
+				}
+			}
 			if err != nil {
 				return "", err
 			}

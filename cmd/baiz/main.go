@@ -111,12 +111,18 @@ func run() error {
 	} else if len(report.Seeded)+len(report.Upgraded) > 0 {
 		log.Printf("内置运行时默认项 v%d：新增 %d，更新未修改模板 %d", report.Version, len(report.Seeded), len(report.Upgraded))
 	}
-	handler, e := platform.NewHandlerWithIntegrations(store, *webDir, *addr, platform.Integrations{Devices: devices, AppStore: appStore, Runtime: runtime})
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	updater := platform.NewUpdater(store, platform.UpdateConfig{
+		AppRoot:    paths.Root,
+		Executable: executable,
+		Args:       relaunchArgs(os.Args[1:]),
+		OnRestart:  stop,
+	})
+	handler, e := platform.NewHandlerWithIntegrations(store, *webDir, *addr, platform.Integrations{Devices: devices, AppStore: appStore, Runtime: runtime, Updater: updater})
 	if e != nil {
 		return e
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	runtimeDone := make(chan struct{})
 	go func() { defer close(runtimeDone); runtime.Run(ctx) }()
 	schedulerDone := make(chan struct{})
@@ -149,4 +155,15 @@ func run() error {
 	<-schedulerDone
 	<-runtimeDone
 	return nil
+}
+
+func relaunchArgs(args []string) []string {
+	out := make([]string, 0, len(args))
+	for _, arg := range args {
+		if arg == "-open" || arg == "--open" || arg == "-open=true" || arg == "--open=true" {
+			continue
+		}
+		out = append(out, arg)
+	}
+	return out
 }

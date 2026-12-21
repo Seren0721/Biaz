@@ -71,23 +71,32 @@ type Message struct {
 	Content   string `json:"content"`
 	CreatedAt string `json:"created_at"`
 }
+type UnpackLog struct {
+	ID     string `json:"id,omitempty"`
+	Time   string `json:"time"`
+	Source string `json:"source"`
+	Level  string `json:"level,omitempty"`
+	Title  string `json:"title"`
+	Detail string `json:"detail,omitempty"`
+}
 type UnpackState struct {
-	ID               string   `json:"id"`
-	Strategy         string   `json:"strategy"`
-	Status           string   `json:"status"`
-	Stage            string   `json:"stage,omitempty"`
-	Emulator         string   `json:"emulator,omitempty"`
-	EmulatorSerial   string   `json:"emulator_serial,omitempty"`
-	SDKJobID         string   `json:"sdk_job_id,omitempty"`
-	SessionID        string   `json:"session_id,omitempty"`
-	ArtifactSampleID string   `json:"artifact_sample_id,omitempty"`
-	FactsPath        string   `json:"facts_path,omitempty"`
-	Method           string   `json:"method,omitempty"`
-	DexFiles         []string `json:"dex_files,omitempty"`
-	ClassCount       int      `json:"class_count,omitempty"`
-	Error            string   `json:"error,omitempty"`
-	StartedAt        string   `json:"started_at,omitempty"`
-	EndedAt          string   `json:"ended_at,omitempty"`
+	ID               string      `json:"id"`
+	Strategy         string      `json:"strategy"`
+	Status           string      `json:"status"`
+	Stage            string      `json:"stage,omitempty"`
+	Emulator         string      `json:"emulator,omitempty"`
+	EmulatorSerial   string      `json:"emulator_serial,omitempty"`
+	SDKJobID         string      `json:"sdk_job_id,omitempty"`
+	SessionID        string      `json:"session_id,omitempty"`
+	ArtifactSampleID string      `json:"artifact_sample_id,omitempty"`
+	FactsPath        string      `json:"facts_path,omitempty"`
+	Method           string      `json:"method,omitempty"`
+	DexFiles         []string    `json:"dex_files,omitempty"`
+	ClassCount       int         `json:"class_count,omitempty"`
+	Logs             []UnpackLog `json:"logs,omitempty"`
+	Error            string      `json:"error,omitempty"`
+	StartedAt        string      `json:"started_at,omitempty"`
+	EndedAt          string      `json:"ended_at,omitempty"`
 }
 type Task struct {
 	Discovery          *APIDiscovery         `json:"api_discovery,omitempty"`

@@ -3,6 +3,7 @@ package platform
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -78,15 +79,18 @@ func (rt *RuntimeIntegration) runUnpackTask(parent context.Context, taskID, stat
 			fail(dumpErr)
 			return
 		}
+		rt.unpackLog(taskID, stateID, UnpackLog{Source: "host", Level: "warn", Title: "零注入不可用", Detail: dumpErr.Error()})
 		rt.unpackEvent(taskID, "unpack_stage", "零注入不可用："+dumpErr.Error())
 	}
 	fridaAddress, fridaClient, fridaVersion := "", "", ""
 	if hostDex == 0 {
 		address, client, version, ferr := rt.installUnpackFrida(ctx, taskID, stateID, lab)
 		if ferr != nil {
+			rt.unpackLog(taskID, stateID, UnpackLog{Source: "host", Level: "warn", Title: "Frida 回退不可用", Detail: ferr.Error()})
 			rt.unpackEvent(taskID, "unpack_stage", "Frida 回退不可用："+ferr.Error())
 		} else {
 			fridaAddress, fridaClient, fridaVersion = address, client, version
+			rt.unpackLog(taskID, stateID, UnpackLog{Source: "host", Level: "success", Title: "Frida 服务已就绪", Detail: fmt.Sprintf("Frida %s，回退通道可用", version)})
 			rt.unpackEvent(taskID, "unpack_stage", "Frida 服务已就绪，回退通道可用")
 		}
 	}
@@ -143,7 +147,10 @@ func (rt *RuntimeIntegration) runUnpackAgent(ctx context.Context, t Task, stateI
 		return "", err
 	}
 	sessionID := id("unpack_run")
-	if err = rt.updateUnpack(t.ID, stateID, func(task *Task, s *UnpackState) { s.SessionID = sessionID }); err != nil {
+	if err = rt.updateUnpack(t.ID, stateID, func(task *Task, s *UnpackState) {
+		s.SessionID = sessionID
+		appendUnpackLog(s, UnpackLog{Source: "host", Level: "info", Title: "已启动脱壳 Agent 会话", Detail: "正在校验 DEX 覆盖面、反编译并核对业务锚点"})
+	}); err != nil {
 		return "", err
 	}
 	factsPath := filepath.Join(root, "unpacked", "unpack-facts.json")
@@ -195,7 +202,12 @@ func (rt *RuntimeIntegration) runUnpackAgent(ctx context.Context, t Task, stateI
 			return rt.store.recordTokenUsage(t.ID, sid, tokenCounters(u), "unpack")
 		},
 		Operation: func(op agent.OperationObservation) error {
+			rt.recordUnpackAgentOperation(t.ID, stateID, op, secrets)
 			return rt.recordNativeOperation(t, RuntimeRun{ID: stateID, TaskID: t.ID, ProjectID: t.ProjectID, Module: "unpack"}, op, secrets)
+		},
+		Event: func(kind, message string) error {
+			rt.recordUnpackAgentEvent(t.ID, stateID, kind, message, secrets)
+			return nil
 		},
 	}
 	if !spec.GuardDisabled {
@@ -215,6 +227,123 @@ func (rt *RuntimeIntegration) runUnpackAgent(ctx context.Context, t Task, stateI
 	output, err := rt.unpackRun(ctx, spec, callbacks)
 	_ = workspaceWrite(root, filepath.Join("artifacts", "unpack-agent", stateID, "output.txt"), []byte(output))
 	return output, err
+}
+
+func unpackInlinePreview(text string, limit int) string {
+	clean := strings.Join(strings.Fields(strings.TrimSpace(text)), " ")
+	runes := []rune(clean)
+	if len(runes) <= limit {
+		return clean
+	}
+	return string(runes[:limit]) + "…"
+}
+
+func unpackToolLabel(op agent.OperationObservation) string {
+	if op.Type == "commandExecution" || op.Tool == "shell" {
+		return "执行命令"
+	}
+	if op.Type == "fileChange" {
+		return "写入工作区文件"
+	}
+	labels := map[string]string{
+		"workspace_read":   "读取文件",
+		"workspace_write":  "写入文件",
+		"workspace_edit":   "修改文件",
+		"workspace_list":   "列出目录",
+		"workspace_search": "搜索代码",
+		"skill_read":       "读取技能",
+		"decompile":        "反编译样本",
+	}
+	if name, ok := labels[op.Tool]; ok {
+		return name
+	}
+	if op.Tool != "" {
+		return "调用 " + op.Tool
+	}
+	return "执行操作"
+}
+
+func unpackOperationSummary(op agent.OperationObservation, secrets *secretSet) string {
+	redact := func(s string) string {
+		if secrets != nil {
+			s = secrets.redact(s)
+		}
+		return unpackInlinePreview(s, 180)
+	}
+	if strings.TrimSpace(op.Command) != "" {
+		return redact(op.Command)
+	}
+	if len(op.Arguments) > 0 {
+		var args map[string]any
+		if json.Unmarshal(op.Arguments, &args) == nil {
+			for _, key := range []string{"command", "cmd", "path", "pattern", "query", "target", "id"} {
+				if val, ok := args[key].(string); ok && strings.TrimSpace(val) != "" {
+					return redact(val)
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func (rt *RuntimeIntegration) recordUnpackAgentOperation(taskID, stateID string, op agent.OperationObservation, secrets *secretSet) {
+	label := unpackToolLabel(op)
+	detail := unpackOperationSummary(op, secrets)
+	logID := ""
+	if op.ID != "" {
+		logID = "op-" + op.ID
+	}
+	if op.Phase == "completed" {
+		level := "success"
+		title := label + "完成"
+		if op.Status == "failed" || op.Status == "cancelled" {
+			level = "warn"
+			title = label + "失败"
+			if len(op.Error) > 0 && string(op.Error) != "null" {
+				var errText string
+				if json.Unmarshal(op.Error, &errText) == nil && strings.TrimSpace(errText) != "" {
+					if detail != "" {
+						detail += " · " + unpackInlinePreview(errText, 100)
+					} else {
+						detail = unpackInlinePreview(errText, 160)
+					}
+				}
+			}
+		}
+		_ = rt.updateUnpack(taskID, stateID, func(t *Task, s *UnpackState) {
+			s.Stage = "脱壳 Agent · 分析结果并规划下一步"
+			appendUnpackLog(s, UnpackLog{ID: logID, Source: "agent", Level: level, Title: title, Detail: detail})
+		})
+		return
+	}
+	stage := "脱壳 Agent · " + label
+	if detail != "" {
+		stage += "：" + unpackInlinePreview(detail, 72)
+	}
+	_ = rt.updateUnpack(taskID, stateID, func(t *Task, s *UnpackState) {
+		s.Stage = stage
+		appendUnpackLog(s, UnpackLog{ID: logID, Source: "agent", Level: "info", Title: label, Detail: detail})
+	})
+}
+
+func (rt *RuntimeIntegration) recordUnpackAgentEvent(taskID, stateID, kind, message string, secrets *secretSet) {
+	text := strings.TrimSpace(message)
+	if text == "" {
+		return
+	}
+	if secrets != nil {
+		text = secrets.redact(text)
+	}
+	switch kind {
+	case "self_correction":
+		rt.unpackLog(taskID, stateID, UnpackLog{Source: "agent", Level: "warn", Title: "脱壳 Agent 自动纠偏", Detail: unpackInlinePreview(text, 180)})
+	case "agentMessage":
+		trimmed := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(text, "```json"), "```"))
+		if strings.HasPrefix(trimmed, "{") {
+			return
+		}
+		rt.unpackLog(taskID, stateID, UnpackLog{Source: "agent", Level: "info", Title: "脱壳 Agent 说明", Detail: unpackInlinePreview(text, 180)})
+	}
 }
 
 func (rt *RuntimeIntegration) installUnpackFrida(ctx context.Context, taskID, stateID string, lab *device.Lab) (string, string, string, error) {

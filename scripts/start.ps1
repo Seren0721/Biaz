@@ -171,7 +171,16 @@ if ($webStale) {
 
 if ($goStale) {
   Write-Step '编译 Baiz（首次约 1 分钟）...'
-  & go build -trimpath -o $binary .\cmd\baiz
+  $buildVer = 'dev'
+  try {
+    $gitTag = (& git describe --tags --exact-match HEAD 2>$null)
+    if ($LASTEXITCODE -eq 0 -and $gitTag) { $buildVer = $gitTag.Trim() }
+    else {
+      $gitDesc = (& git describe --tags --always --dirty 2>$null)
+      if ($LASTEXITCODE -eq 0 -and $gitDesc) { $buildVer = $gitDesc.Trim() }
+    }
+  } catch {}
+  & go build -trimpath -ldflags "-X baiz/internal/platform.AppVersion=$buildVer" -o $binary .\cmd\baiz
   if ($LASTEXITCODE -ne 0) {
     Fail 'Go 编译失败。请确认 gcc 在 PATH 中，且 Go 版本不低于 1.25。'
   }

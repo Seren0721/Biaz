@@ -45,6 +45,7 @@ import GuardPage from './GuardPage'
 import OperationAuditPage from './OperationAuditPage'
 import WorkDirectorySettings from './WorkDirectorySettings'
 import DownloadSourceSettings from './DownloadSourceSettings'
+import UpdateSettings from './UpdateSettings'
 import {findingValidationView,taskValidationOverview} from './taskOutcome'
 import { emptyState, type State, type Task, type Project, type Intelligence, type TaskRuntime, type Sample } from './types'
 
@@ -128,6 +129,18 @@ export default function App() {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState('all')
   const [dark, setDark] = useState(() => { try { return window.localStorage.getItem('baiz-theme') === 'dark' } catch { return false } })
+  const [availableUpdate, setAvailableUpdate] = useState('')
+  useEffect(() => {
+    let alive = true
+    const timer = window.setTimeout(() => {
+      void api<{ update_available?: boolean; latest_version?: string }>('/api/system/update/check', {})
+        .then(res => {
+          if (alive && res?.update_available && res.latest_version) setAvailableUpdate(res.latest_version)
+        })
+        .catch(() => {})
+    }, 2000)
+    return () => { alive = false; window.clearTimeout(timer) }
+  }, [])
   useEffect(()=>{const key=(event:KeyboardEvent)=>{if((event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==='k'){if(document.querySelector('[role=dialog]:not(#workspace-navigation)')&&!quickOpen)return;event.preventDefault();setMobileOpen(false);setQuickOpen(value=>!value)}};document.addEventListener('keydown',key);return()=>document.removeEventListener('keydown',key)},[quickOpen])
   const lastAuditNavigation = useRef('')
   const lastAuditTheme = useRef(dark)
@@ -217,6 +230,7 @@ export default function App() {
       running={(snapshot.task_catalog || snapshot.tasks).filter(task => task.status === 'running').length}
       online={error ? 'offline' : loading ? 'loading' : 'online'}
       dark={dark} onTheme={() => setDark(!dark)} onSearch={() => setQuickOpen(true)}
+      availableUpdate={availableUpdate || undefined}
       drawerOpen={mobileOpen} onDrawer={setMobileOpen}/>
     <div className="main-shell">
       <main id="main-content" data-page={route.page} tabIndex={-1}>
@@ -250,6 +264,7 @@ export default function App() {
           {route.page === 'store' && <StorePage  onCreateTask={createTaskFromSample} onSamplesChanged={() => void refresh()}/>}
           {route.page === 'settings' && <>
             <PageHeading eyebrow="SETTINGS" title="工作空间设置" description="管理本机工作目录、外观和运行环境。"/>
+            <UpdateSettings onStatusChange={next => setAvailableUpdate(next.update_available && next.latest_version ? next.latest_version : '')}/>
             <Panel title="界面偏好"><div className="setting-row"><div><strong>深色主题</strong><p>切换工作台外观，偏好保存在此浏览器中。</p></div><button role="switch" aria-checked={dark} aria-label="深色主题" className={`theme-switch ${dark ? 'on' : ''}`} onClick={() => setDark(!dark)}><span/></button></div></Panel>
             <WorkDirectorySettings/>
             <DownloadSourceSettings/>

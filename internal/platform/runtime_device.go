@@ -85,6 +85,7 @@ type runtimeDevice struct {
 	prepared          chan struct{}
 	fridaAddress      string
 	fridaArtifact     *runtimeFridaArtifact
+	preloadErr        error
 	rt                *RuntimeIntegration
 	t                 Task
 	q                 QueueEntry
@@ -449,6 +450,14 @@ func (d *runtimeDevice) setup() error {
 		return e
 	}
 	d.update(func(s *DeviceCaptureState) { s.Package = pkg })
+	// Preload frida-server before launching the VPN tunnel so slow or failing
+	// network downloads never starve the device companion heartbeat.
+	if !d.loginOnly && d.t.Discovery == nil {
+		d.preparationStage("debugger_resource")
+		if err := d.preloadDebugger(); err != nil {
+			d.preloadErr = err
+		}
+	}
 	deviceConfig := d.capture.config
 	deviceConfig.EmulatorGateway = lab.Emulator
 	deviceConfig.RequirePlaintext = d.t.HTTPSMode == "auto"

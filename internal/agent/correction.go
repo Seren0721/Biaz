@@ -103,6 +103,9 @@ func rejectedResponseData(response contract.Response) map[string]any {
 func recoverableModelResponseError(err error) bool {
 	var api *modelapi.APIError
 	if errors.As(err, &api) {
+		if api.RetriesExhausted {
+			return false
+		}
 		return api.RetryAfter <= 3*time.Second && (api.Retryable || api.Phase == "stream")
 	}
 	var network net.Error

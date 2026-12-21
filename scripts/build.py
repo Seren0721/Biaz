@@ -4,8 +4,20 @@ import argparse,os,platform,shutil,subprocess,zipfile,tarfile
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 def run(*args):subprocess.run([str(a) for a in args],cwd=ROOT,check=True)
+def detect_version(explicit):
+ if explicit:return explicit.strip()
+ try:
+  tag=subprocess.check_output(['git','describe','--tags','--exact-match','HEAD'],cwd=ROOT,stderr=subprocess.DEVNULL,text=True).strip()
+  if tag:return tag
+ except Exception:pass
+ try:
+  desc=subprocess.check_output(['git','describe','--tags','--always','--dirty'],cwd=ROOT,stderr=subprocess.DEVNULL,text=True).strip()
+  if desc:return desc
+ except Exception:pass
+ return 'dev'
 def main():
- p=argparse.ArgumentParser();p.add_argument('--package',action='store_true');p.add_argument('--skip-web',action='store_true');p.add_argument('--output',default='release');args=p.parse_args()
+ p=argparse.ArgumentParser();p.add_argument('--package',action='store_true');p.add_argument('--skip-web',action='store_true');p.add_argument('--output',default='release');p.add_argument('--version',default='');args=p.parse_args()
+ version=detect_version(args.version)
  run(os.environ.get('PYTHON',os.sys.executable),'android-capture/build.py','--check')
  system=platform.system();suffix='.exe' if system=='Windows' else ''
  if not args.skip_web:
@@ -14,7 +26,7 @@ def main():
   if system=='Windows':run('cmd.exe','/d','/c',npm,'--prefix','web','run','build')
   else:run(npm,'--prefix','web','run','build')
  (ROOT/'bin').mkdir(exist_ok=True)
- run('go','build','-trimpath','-o',ROOT/'bin'/('baiz'+suffix),'./cmd/baiz')
+ run('go','build','-trimpath','-ldflags',f'-X baiz/internal/platform.AppVersion={version}','-o',ROOT/'bin'/('baiz'+suffix),'./cmd/baiz')
  if not args.package:return
  goos=subprocess.check_output(['go','env','GOOS'],cwd=ROOT,text=True).strip();arch=subprocess.check_output(['go','env','GOARCH'],cwd=ROOT,text=True).strip()
  folder=ROOT/args.output/f'baiz-{goos}-{arch}'

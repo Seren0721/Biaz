@@ -11,7 +11,7 @@ export type RuntimeItem = {token?:string;environment?:Record<string,string>;auth
 export type RuntimeConfig = Record<'providers'|'mcp'|'skills'|'agents',RuntimeItem[]>
 export type ExecutionSelection = {provider_id:string;agent_id:string;client_agent_id?:string;guard_enabled?:boolean;network:boolean}
 type ToolStatus = {id:string;name:string;available:boolean;path?:string;diagnostic?:string}
-export type DefaultsStatus = {tools_directory?:string;tools_directory_available?:boolean;tools_directory_error?:string;version:number;seeded_at?:string;jadx_cli_ready:boolean;toolchain:{java_home?:string;uv?:string;tools:ToolStatus[]};items:{kind:string;id:string;name:string;role?:string;subagent_only?:boolean;optional?:boolean;installed:boolean;enabled?:boolean;builtin?:boolean;customized?:boolean;status:string;note?:string}[];warnings?:string[]}
+export type DefaultsStatus = {tools_directory?:string;tools_directory_available?:boolean;tools_directory_error?:string;custom_tool_paths?:string[];version:number;seeded_at?:string;jadx_cli_ready:boolean;toolchain:{java_home?:string;uv?:string;tools:ToolStatus[]};items:{kind:string;id:string;name:string;role?:string;subagent_only?:boolean;optional?:boolean;installed:boolean;enabled?:boolean;builtin?:boolean;customized?:boolean;status:string;note?:string}[];warnings?:string[]}
 type SeedReport = {version:number;jadx_cli_ready:boolean;retired?:string[];seeded:string[];upgraded?:string[];existing:string[];skipped:string[];warnings?:string[]}
 export type DefaultsSyncResult = {report:SeedReport;status:DefaultsStatus}
 const empty:RuntimeConfig={providers:[],mcp:[],skills:[],agents:[]}
@@ -72,7 +72,7 @@ export default function RuntimeSettings(){
   {status?.data_directory&&<p className="field-hint">配置数据库目录：<code>{status.data_directory}</code></p>}
   {checks&&<section aria-label="环境检测结果"><h3>本机工具版本</h3><ul>{checks.map(row=><li key={row.name}>{row.name}：{row.result}</li>)}</ul><p>本次仅检测，不安装工具，也不连接设备。设备端 Frida Server 版本在任务准备时与本机核对。</p></section>}
   <RuntimeLimitsSettings/>
-  <RuntimeDefaults progress={detection} status={defaults} busy={loading||busy||detecting} onDetect={()=>void detectDefaults()} onEdit={editDefault}/>
+  <RuntimeDefaults progress={detection} status={defaults} busy={loading||busy||detecting} onDetect={()=>void detectDefaults()} onEdit={editDefault} onStatusChange={setDefaults}/>
   <div className="runtime-tabs" role="tablist" aria-label="运行配置">{(Object.keys(labels) as Kind[]).map(key=><button role="tab" onKeyDown={navigateTabs} tabIndex={kind===key?0:-1} disabled={busy} aria-selected={kind===key} key={key} className={kind===key?'selected':''} onClick={()=>choose(key)}>{labels[key]}<span>{config[key].length}</span></button>)}</div>
   {error&&<IntegrationError>{error}</IntegrationError>}{notice&&<div role="status" className="runtime-notice"><Icon name="check"/>{notice}</div>}
   <div className="runtime-layout" id="runtime-config-editor"><IntegrationPanel title={labels[kind]} subtitle="本地工作空间共享的配置模板" action={<Button icon="plus" disabled={busy} onClick={()=>choose(kind)}>新增</Button>}>

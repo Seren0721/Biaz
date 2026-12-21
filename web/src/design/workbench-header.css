@@ -37,6 +37,9 @@
 .desk-tools button:hover { color: var(--primary); }
 .desk-theme { min-width: 36px; }
 .desk-connection { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; font-size: 11px; color: var(--muted); }
+.desk-update-pill { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; font: 500 11px/1 var(--font-mono); color: var(--primary); background: var(--primary-subtle); border: 1px solid color-mix(in srgb, var(--primary) 35%, transparent); padding: 6px 10px; border-radius: 999px; text-decoration: none; }
+.desk-update-pill i { width: 6px; height: 6px; border-radius: 50%; background: var(--primary); }
+.desk-update-pill:hover { border-color: var(--primary); }
 .desk-connection i { width: 6px; height: 6px; background: var(--teal); border-radius: 50%; }
 .desk-connection.offline i { background: var(--danger); }
 .desk-connection.loading i { background: var(--amber); }

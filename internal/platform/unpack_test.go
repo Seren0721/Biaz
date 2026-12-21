@@ -2,11 +2,14 @@ package platform
 
 import (
 	"archive/zip"
+	"baiz/internal/agent"
 	"crypto/sha1"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"hash/adler32"
 	"io"
 	"os"
@@ -348,6 +351,90 @@ func TestRecoverUnpackMarksInterruptedJobsButKeepsDecisionGate(t *testing.T) {
 	}
 	if saved, _ = s.Task(done.ID); saved.Unpack.Status != "completed" {
 		t.Fatal("completed job was rewritten")
+	}
+}
+
+func TestUnpackLogsAndAgentOperationProgress(t *testing.T) {
+	s := testStore(t)
+	p := testProject(t, s)
+	task := testTask(t, s, p, "reverse")
+	mutateTask(t, s, task.ID, func(v *Task) {
+		v.Mode = "native"
+		v.Status = "paused"
+		v.PackingReview = "libjiagu.so"
+		v.Unpack = &UnpackState{ID: "u-log", Strategy: "existing", Status: "running", Stage: "运行脱壳 Agent"}
+	})
+	rt := &RuntimeIntegration{store: s}
+
+	// Host progress update with same ID replaces in place.
+	rt.unpackDeviceProgress(t.Context(), task.ID, "u-log", "", "", "", "zero-injection-scan", "零注入扫描内存 DEX：已扫描 32 MB，命中 1 个")
+	rt.unpackDeviceProgress(t.Context(), task.ID, "u-log", "", "", "", "zero-injection-scan", "零注入扫描内存 DEX：已扫描 64 MB，命中 2 个")
+
+	// Agent command started -> updates stage and logs; completed without command preserves previous detail.
+	rt.recordUnpackAgentOperation(task.ID, "u-log", agent.OperationObservation{
+		ID:      "call-1",
+		Type:    "commandExecution",
+		Phase:   "started",
+		Command: "jadx -d jadx unpacked/dex/classes.dex",
+	}, nil)
+	saved, err := s.Task(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(saved.Unpack.Stage, "jadx -d jadx") {
+		t.Fatalf("expected live agent command in stage, got %q", saved.Unpack.Stage)
+	}
+	rt.recordUnpackAgentOperation(task.ID, "u-log", agent.OperationObservation{
+		ID:     "call-1",
+		Type:   "commandExecution",
+		Phase:  "completed",
+		Status: "completed",
+	}, nil)
+	// Raw JSON message should be skipped; plain explanation should be logged.
+	rt.recordUnpackAgentEvent(task.ID, "u-log", "agentMessage", `{"ok":true,"dex_count":2}`, nil)
+	rt.recordUnpackAgentEvent(task.ID, "u-log", "agentMessage", "已完成反编译，正在核对登录接口业务锚点。", nil)
+	rt.recordUnpackAgentEvent(task.ID, "u-log", "self_correction", "缺少 facts 文件，补充写入。", nil)
+	// Tool failure surfaces error detail.
+	rt.recordUnpackAgentOperation(task.ID, "u-log", agent.OperationObservation{
+		ID:        "call-2",
+		Type:      "dynamicToolCall",
+		Tool:      "workspace_read",
+		Phase:     "completed",
+		Status:    "failed",
+		Arguments: json.RawMessage(`{"path":"unpacked/missing.json"}`),
+		Error:     json.RawMessage(`"file not found"`),
+	}, nil)
+
+	saved, err = s.Task(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Unpack.Logs) != 5 {
+		t.Fatalf("expected 5 deduplicated/updated unpack logs, got %d: %#v", len(saved.Unpack.Logs), saved.Unpack.Logs)
+	}
+	if saved.Unpack.Logs[0].Title != "零注入扫描内存 DEX：已扫描 64 MB，命中 2 个" {
+		t.Fatalf("in-place scan progress did not update: %#v", saved.Unpack.Logs[0])
+	}
+	if saved.Unpack.Logs[1].Title != "执行命令完成" || !strings.Contains(saved.Unpack.Logs[1].Detail, "jadx -d jadx") || saved.Unpack.Logs[1].Level != "success" {
+		t.Fatalf("completed command log did not preserve detail: %#v", saved.Unpack.Logs[1])
+	}
+	if saved.Unpack.Logs[2].Title != "脱壳 Agent 说明" || !strings.Contains(saved.Unpack.Logs[2].Detail, "业务锚点") {
+		t.Fatalf("agent explanation log missing: %#v", saved.Unpack.Logs[2])
+	}
+	if saved.Unpack.Logs[3].Title != "脱壳 Agent 自动纠偏" || saved.Unpack.Logs[3].Level != "warn" {
+		t.Fatalf("self correction log missing: %#v", saved.Unpack.Logs[3])
+	}
+	if saved.Unpack.Logs[4].Level != "warn" || !strings.Contains(saved.Unpack.Logs[4].Detail, "file not found") {
+		t.Fatalf("failed tool log unexpected: %#v", saved.Unpack.Logs[4])
+	}
+
+	// Verify ring-buffer cap at maxUnpackLogs.
+	state := &UnpackState{}
+	for i := 0; i < maxUnpackLogs+25; i++ {
+		appendUnpackLog(state, UnpackLog{Title: fmt.Sprintf("step-%d", i)})
+	}
+	if len(state.Logs) != maxUnpackLogs || state.Logs[0].Title != "step-25" {
+		t.Fatalf("expected capped log buffer of %d starting at step-25, got len=%d first=%q", maxUnpackLogs, len(state.Logs), state.Logs[0].Title)
 	}
 }
 

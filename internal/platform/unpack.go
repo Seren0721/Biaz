@@ -9,7 +9,10 @@ import (
 	"time"
 )
 
-const unpackAgentID = "app-unpack"
+const (
+	unpackAgentID = "app-unpack"
+	maxUnpackLogs = 120
+)
 
 var unpackRequestEmulatorPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$`)
 
@@ -107,7 +110,22 @@ func (rt *RuntimeIntegration) requestUnpack(taskID, strategy, emulator string) (
 		if active > 0 {
 			return &Error{409, "原执行回合仍在收尾，请稍后重试"}
 		}
-		t.Unpack = &UnpackState{ID: id("unpack"), Strategy: strategy, Status: "queued", Stage: "等待开始", Emulator: emulator, StartedAt: now()}
+		startedAt := now()
+		t.Unpack = &UnpackState{
+			ID:        id("unpack"),
+			Strategy:  strategy,
+			Status:    "queued",
+			Stage:     "等待开始",
+			Emulator:  emulator,
+			StartedAt: startedAt,
+			Logs: []UnpackLog{{
+				Time:   startedAt,
+				Source: "host",
+				Level:  "info",
+				Title:  "已创建脱壳作业",
+				Detail: "策略：" + unpackStrategyLabel(strategy),
+			}},
+		}
 		event(&t, "unpack_requested", "已请求脱壳（"+unpackStrategyLabel(strategy)+"）；后台将准备模拟器并运行脱壳 Agent。")
 		out = t
 		return save(tx, "task", t.ID, t)
@@ -156,7 +174,10 @@ func (rt *RuntimeIntegration) cancelUnpack(taskID string) (Task, error) {
 		return Task{}, &Error{409, "没有正在运行的脱壳作业"}
 	}
 	job.cancel()
-	_ = rt.updateUnpack(taskID, job.id, func(t *Task, s *UnpackState) { s.Stage = "正在取消" })
+	_ = rt.updateUnpack(taskID, job.id, func(t *Task, s *UnpackState) {
+		s.Stage = "正在取消"
+		appendUnpackLog(s, UnpackLog{Source: "host", Level: "warn", Title: "正在取消脱壳作业"})
+	})
 	return rt.store.Task(taskID)
 }
 
@@ -193,6 +214,7 @@ func (rt *RuntimeIntegration) recoverUnpack() {
 			}
 			t.Unpack.Status, t.Unpack.Stage, t.Unpack.EndedAt = "failed", "", now()
 			t.Unpack.Error = "服务中断，脱壳作业已停止；原包与已产出文件保留，可重试"
+			appendUnpackLog(t.Unpack, UnpackLog{Source: "host", Level: "error", Title: "脱壳作业中断", Detail: t.Unpack.Error})
 			event(&t, "unpack_failed", t.Unpack.Error)
 			if e = save(tx, "task", t.ID, t); e != nil {
 				return e
@@ -219,9 +241,57 @@ func (rt *RuntimeIntegration) updateUnpack(taskID, stateID string, update func(*
 	})
 }
 
+func appendUnpackLog(s *UnpackState, entry UnpackLog) {
+	if s == nil {
+		return
+	}
+	entry.Title = strings.TrimSpace(entry.Title)
+	entry.Detail = strings.TrimSpace(entry.Detail)
+	if entry.Title == "" && entry.Detail == "" {
+		return
+	}
+	if entry.Time == "" {
+		entry.Time = now()
+	}
+	if entry.Source == "" {
+		entry.Source = "host"
+	}
+	if entry.Level == "" {
+		entry.Level = "info"
+	}
+	if entry.ID != "" {
+		for i := len(s.Logs) - 1; i >= 0; i-- {
+			if s.Logs[i].ID == entry.ID {
+				if entry.Detail == "" {
+					entry.Detail = s.Logs[i].Detail
+				}
+				s.Logs[i] = entry
+				return
+			}
+		}
+	}
+	if n := len(s.Logs); n > 0 && s.Logs[n-1].Source == entry.Source && s.Logs[n-1].Level == entry.Level && s.Logs[n-1].Title == entry.Title && s.Logs[n-1].Detail == entry.Detail {
+		s.Logs[n-1].Time = entry.Time
+		return
+	}
+	s.Logs = append(s.Logs, entry)
+	if len(s.Logs) > maxUnpackLogs {
+		s.Logs = append([]UnpackLog(nil), s.Logs[len(s.Logs)-maxUnpackLogs:]...)
+	}
+}
+
+func (rt *RuntimeIntegration) unpackLog(taskID, stateID string, entry UnpackLog) {
+	_ = rt.updateUnpack(taskID, stateID, func(t *Task, s *UnpackState) {
+		appendUnpackLog(s, entry)
+	})
+}
+
 func (rt *RuntimeIntegration) unpackStage(taskID, stateID, status, stage string) error {
 	return rt.updateUnpack(taskID, stateID, func(t *Task, s *UnpackState) {
 		s.Status, s.Stage = status, stage
+		if strings.TrimSpace(stage) != "" {
+			appendUnpackLog(s, UnpackLog{Source: "host", Level: "info", Title: stage})
+		}
 	})
 }
 
@@ -251,6 +321,13 @@ func (rt *RuntimeIntegration) finishUnpackFailure(taskID, stateID string, err er
 		}
 		t.Unpack.Status, t.Unpack.Stage, t.Unpack.EndedAt = status, "", now()
 		t.Unpack.Error = message
+		level := "error"
+		title := "脱壳未完成"
+		if cancelled {
+			level = "warn"
+			title = "脱壳已取消"
+		}
+		appendUnpackLog(t.Unpack, UnpackLog{Source: "host", Level: level, Title: title, Detail: message})
 		event(&t, kind, message)
 		return save(tx, "task", taskID, t)
 	})

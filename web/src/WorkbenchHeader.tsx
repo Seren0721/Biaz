@@ -35,12 +35,13 @@ type HeaderProps = {
   online: 'offline' | 'loading' | 'online'
   dark: boolean
   drawerOpen: boolean
+  availableUpdate?: string
   onDrawer: (open: boolean) => void
   onSearch: () => void
   onTheme: () => void
 }
 
-export default function WorkbenchHeader({page, workspaceLabel, running, online, dark, drawerOpen, onDrawer, onSearch, onTheme}: HeaderProps) {
+export default function WorkbenchHeader({page, workspaceLabel, running, online, dark, drawerOpen, availableUpdate, onDrawer, onSearch, onTheme}: HeaderProps) {
   const active = sections.find(section => section.pages.some(item => item.id === page))!
   const currentTitle = navigation.find(item => item.id === page)!.title
   const connection = {offline: '连接中断', loading: '连接中', online: '系统在线'}[online]
@@ -58,6 +59,11 @@ export default function WorkbenchHeader({page, workspaceLabel, running, online, 
           <button type="button" className="desk-search" aria-label="快速导航" onClick={onSearch}>
             <Icon name="search" size={16}/><span>快速导航</span><kbd>{/Mac|iPhone|iPad/.test(navigator.userAgent) ? '⌘ K' : 'Ctrl K'}</kbd>
           </button>
+          {availableUpdate && (
+            <a className="desk-update-pill" href="#settings" aria-label={`发现新版本 ${availableUpdate}，前往设置更新`}>
+              <i aria-hidden="true"/>新版本 {availableUpdate}
+            </a>
+          )}
           <span className={'desk-connection ' + online}><i aria-hidden="true"/>{connection}</span>
           <button type="button" className="desk-theme" aria-label={dark ? '切换浅色主题' : '切换深色主题'} onClick={onTheme}>
             <Icon name={dark ? 'sun' : 'moon'} size={18}/>

@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"baiz/internal/downloads"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"github.com/ulikunitz/xz"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -23,7 +25,29 @@ var fridaDigestTag = regexp.MustCompile(`<clipboard-copy\b[^>]*>`)
 var fridaDigestValue = regexp.MustCompile(`\bvalue="sha256:([a-f0-9]{64})"`)
 
 // A throttled accelerator must not consume the whole preparation budget.
-const fridaMirrorAttempt = 90 * time.Second
+const fridaMirrorAttempt = 25 * time.Second
+
+type fridaDigestRedirectKey struct{}
+
+func withFridaMirrorCDNRedirect(ctx context.Context) context.Context {
+	return context.WithValue(ctx, fridaDigestRedirectKey{}, true)
+}
+
+func isPublicHTTPSRedirect(u *url.URL) bool {
+	if u == nil || u.Scheme != "https" || u.User != nil || u.Port() != "" {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
+		return false
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+			return false
+		}
+	}
+	return true
+}
 
 // GitHub stopped publishing SHA-256 digests for older releases: the API reports
 // digest=null and the release asset page carries no digest markup. These hashes
@@ -99,14 +123,31 @@ func fridaFileHash(path, arch string) (string, error) {
 }
 
 func fridaDownloadClient() *http.Client {
-	// Assets reach tens of megabytes. The caller's context bounds the attempt;
-	// a fixed client-wide timeout would abort slow links midway.
-	return &http.Client{CheckRedirect: func(r *http.Request, via []*http.Request) error {
-		if len(via) > 5 || r.URL.Scheme != "https" || r.URL.User != nil || r.URL.Port() != "" || !allowedDownloadURLContext(r.Context(), r.URL) {
+	// Assets reach tens of megabytes. Bound dial/header waits so unresponsive
+	// mirrors fail fast, while the caller's context bounds the full transfer.
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = (&net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	transport.TLSHandshakeTimeout = 8 * time.Second
+	transport.ResponseHeaderTimeout = 12 * time.Second
+	return &http.Client{
+		Transport: transport,
+		CheckRedirect: func(r *http.Request, via []*http.Request) error {
+			if len(via) > 5 || r.URL.Scheme != "https" || r.URL.User != nil || r.URL.Port() != "" {
+				return fmt.Errorf("Frida 下载重定向无效")
+			}
+			if allowedDownloadURLContext(r.Context(), r.URL) {
+				return nil
+			}
+			// Mirror transfers are verified against the official SHA-256 digest
+			// before decompression; allow public HTTPS CDN hops in mirror mode.
+			if allowed, _ := r.Context().Value(fridaDigestRedirectKey{}).(bool); allowed {
+				if p, ok := downloads.FromContext(r.Context()); (!ok || p.Mode != downloads.Official) && isPublicHTTPSRedirect(r.URL) {
+					return nil
+				}
+			}
 			return fmt.Errorf("Frida 下载重定向无效")
-		}
-		return nil
-	}}
+		},
+	}
 }
 
 func (rt *RuntimeIntegration) fridaPinnedDigest(version, arch string) string {
@@ -255,24 +296,45 @@ func (rt *RuntimeIntegration) fridaBinary(ctx context.Context, version, arch str
 	// so a stale or tampered mirror is skipped rather than trusted.
 	sources := githubSourcesContext(ctx, address, "application/octet-stream")
 	var downloadErr error
+	var sourceFailures []string
 	downloaded := false
+	recordSourceFailure := func(rawURL string, cause error) {
+		if cause == nil {
+			return
+		}
+		label := rawURL
+		if parsed, parseErr := url.Parse(rawURL); parseErr == nil && parsed.Host != "" {
+			label = parsed.Host
+		}
+		msg := strings.TrimSpace(cause.Error())
+		if len(msg) > 140 {
+			msg = msg[:140] + "…"
+		}
+		sourceFailures = append(sourceFailures, label+": "+msg)
+	}
 	for index, source := range sources {
 		if err = ctx.Err(); err != nil {
 			return "", err
 		}
+		isMirrorSource := index < len(sources)-1
 		sourceCtx, cancel := ctx, func() {}
-		if index < len(sources)-1 {
-			sourceCtx, cancel = context.WithTimeout(ctx, fridaMirrorAttempt)
+		if isMirrorSource {
+			sourceCtx, cancel = context.WithTimeout(withFridaMirrorCDNRedirect(ctx), fridaMirrorAttempt)
 		}
+		var lastSourceErr error
 		for attempt := 0; attempt < 2; attempt++ {
 			if err = sourceCtx.Err(); err != nil {
+				lastSourceErr = err
 				downloadErr = err
 				break
 			}
 			response, e := get(sourceCtx, source.URL, source.Accept, false)
 			if e != nil {
+				lastSourceErr = e
 				downloadErr = e
-				if attempt == 0 && sourceCtx.Err() == nil {
+				// Move on quickly from an unreachable mirror instead of burning
+				// a second full dial timeout; retry only on the final fallback.
+				if !isMirrorSource && attempt == 0 && sourceCtx.Err() == nil {
 					continue
 				}
 				break
@@ -291,14 +353,16 @@ func (rt *RuntimeIntegration) fridaBinary(ctx context.Context, version, arch str
 			n, copyErr := io.Copy(io.MultiWriter(archive, h), io.LimitReader(response.Body, (64<<20)+1))
 			response.Body.Close()
 			if copyErr != nil {
-				downloadErr = fmt.Errorf("Frida 下载网络中断，未部署；可恢复任务后复用已验证缓存")
+				lastSourceErr = fmt.Errorf("Frida 下载网络中断，未部署；可恢复任务后复用已验证缓存")
+				downloadErr = lastSourceErr
 				if attempt == 0 && sourceCtx.Err() == nil {
 					continue
 				}
 				break
 			}
 			if n > 64<<20 || hex.EncodeToString(h.Sum(nil)) != digest {
-				downloadErr = fmt.Errorf("Frida 文件大小或指纹不符，未部署")
+				lastSourceErr = fmt.Errorf("Frida 文件大小或指纹不符，未部署")
+				downloadErr = lastSourceErr
 				break
 			}
 			downloaded = true
@@ -308,8 +372,12 @@ func (rt *RuntimeIntegration) fridaBinary(ctx context.Context, version, arch str
 		if downloaded {
 			break
 		}
+		recordSourceFailure(source.URL, lastSourceErr)
 	}
 	if !downloaded {
+		if len(sourceFailures) > 1 {
+			return "", fmt.Errorf("Frida 资源下载失败（已依次尝试 %d 个源：%s）；可检查网络/代理或通过 BAIZ_GITHUB_MIRROR 指定可用镜像", len(sourceFailures), strings.Join(sourceFailures, "；"))
+		}
 		if downloadErr == nil {
 			downloadErr = fmt.Errorf("Frida 下载网络中断，未部署；可恢复任务后复用已验证缓存")
 		}

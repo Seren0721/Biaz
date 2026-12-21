@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,10 +22,83 @@ func (c *Client) Stream(ctx context.Context, input map[string]any, delta func(st
 	return result, err
 }
 
+const (
+	streamMaxAttempts      = 5
+	streamMaxRetryAfter    = 45 * time.Second
+	streamTotalRetryBudget = 90 * time.Second
+)
+
+var (
+	streamBackoffBase = []time.Duration{
+		1 * time.Second,
+		3 * time.Second,
+		8 * time.Second,
+		20 * time.Second,
+	}
+	streamRetrySleep  = defaultRetrySleep
+	streamRetryJitter = defaultRetryJitter
+)
+
+func defaultRetrySleep(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func defaultRetryJitter(maxJitter time.Duration) time.Duration {
+	if maxJitter <= 0 {
+		return 0
+	}
+	var buf [8]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return 0
+	}
+	return time.Duration(binary.LittleEndian.Uint64(buf[:]) % uint64(maxJitter))
+}
+
+func streamRetryDelay(attempt int, retryAfter time.Duration, jitter func(time.Duration) time.Duration) (time.Duration, bool) {
+	if retryAfter > streamMaxRetryAfter {
+		return 0, false
+	}
+	idx := attempt - 1
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(streamBackoffBase) {
+		idx = len(streamBackoffBase) - 1
+	}
+	base := streamBackoffBase[idx]
+	var delay time.Duration
+	if retryAfter > base {
+		delay = retryAfter
+		if jitter != nil {
+			delay += jitter(500 * time.Millisecond)
+		}
+	} else {
+		delay = base
+		if jitter != nil {
+			delay += jitter(base / 4)
+		}
+	}
+	return delay, true
+}
+
 // StreamWithDiagnostics also returns the observed transport metadata for
 // diagnosing rejected tool arguments without adding fields to the response.
+// Transient upstream errors (429/408/5xx/529/connection resets before any
+// output) are retried with jittered exponential backoff while keeping the exact
+// request payload intact so upstream prefix KV caches remain warm.
 func (c *Client) StreamWithDiagnostics(ctx context.Context, input map[string]any, delta func(string) error) (map[string]any, ToolCallDiagnostics, error) {
-	for attempt := 1; attempt <= 3; attempt++ {
+	var waited time.Duration
+	for attempt := 1; attempt <= streamMaxAttempts; attempt++ {
 		var info ToolCallDiagnostics
 		result, err := c.streamOnce(ctx, input, delta, &info)
 		if err == nil {
@@ -33,14 +108,21 @@ func (c *Client) StreamWithDiagnostics(ctx context.Context, input map[string]any
 			c.Config.ObserveError(diagnostic(err, "stream", newID("request"), attempt))
 		}
 		var api *APIError
-		if !errors.As(err, &api) || !api.Retryable || attempt == 3 || api.RetryAfter > 3*time.Second {
+		if !errors.As(err, &api) || !api.Retryable {
 			return nil, info, err
 		}
-		delay := max(time.Duration(attempt)*250*time.Millisecond, api.RetryAfter)
-		select {
-		case <-ctx.Done():
-			return nil, info, ctx.Err()
-		case <-time.After(delay):
+		if attempt == streamMaxAttempts {
+			api.RetriesExhausted = true
+			return nil, info, err
+		}
+		delay, ok := streamRetryDelay(attempt, api.RetryAfter, streamRetryJitter)
+		if !ok || waited+delay > streamTotalRetryBudget {
+			api.RetriesExhausted = true
+			return nil, info, err
+		}
+		waited += delay
+		if sleepErr := streamRetrySleep(ctx, delay); sleepErr != nil {
+			return nil, info, sleepErr
 		}
 	}
 	return nil, ToolCallDiagnostics{}, fmt.Errorf("retry exhausted")

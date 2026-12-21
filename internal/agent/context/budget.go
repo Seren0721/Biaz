@@ -122,6 +122,66 @@ func Microcompact(messages []contract.Message) ([]contract.Message, bool) {
 	return out, changed
 }
 
+// MicrocompactForce archives every oversized tool result outside the recent
+// 5-result window regardless of batch hysteresis. Used right before compaction
+// (which already invalidates prefix caches) to prevent avoidable compactions
+// and keep historical chunks bounded.
+func MicrocompactForce(messages []contract.Message) ([]contract.Message, bool) {
+	const (
+		recentProtectedTools = 5
+		oversizedToolBytes   = 4096
+	)
+	out := append([]contract.Message(nil), messages...)
+	remaining := recentProtectedTools
+	changed := false
+	for i := len(out) - 1; i >= 0; i-- {
+		if out[i].Role != "tool" {
+			continue
+		}
+		if remaining > 0 {
+			remaining--
+			continue
+		}
+		if len(out[i].Text) > oversizedToolBytes || out[i].Content != nil {
+			out[i].Text = "工具结果已归档，call_id=" + out[i].CallID + "。使用session_history按此ID检索原文。"
+			out[i].Content = nil
+			changed = true
+		}
+	}
+	if !changed {
+		return messages, false
+	}
+	return out, true
+}
+
+// MicrocompactRecentTools archives oversized tool results from oldest to newest
+// (even inside the recent 5-result window) until Estimate(out) <= targetTokens
+// or no oversized tool results remain. Original tool outputs remain persisted
+// in the immutable event archive and retrievable via session_history.
+func MicrocompactRecentTools(messages []contract.Message, targetTokens int) ([]contract.Message, bool) {
+	const oversizedToolBytes = 2048
+	out := append([]contract.Message(nil), messages...)
+	changed := false
+	for i := 0; i < len(out); i++ {
+		if targetTokens > 0 && Estimate(out) <= targetTokens {
+			break
+		}
+		if out[i].Role != "tool" {
+			continue
+		}
+		if len(out[i].Text) <= oversizedToolBytes && out[i].Content == nil {
+			continue
+		}
+		out[i].Text = "工具结果已归档，call_id=" + out[i].CallID + "。使用session_history按此ID检索原文。"
+		out[i].Content = nil
+		changed = true
+	}
+	if !changed {
+		return messages, false
+	}
+	return out, true
+}
+
 func trimTruncated(text string) string {
 	const marker = "\n[摘要因输出上限截断，后文省略]"
 	for _, sep := range []string{"。", ". ", "\n"} {
@@ -175,16 +235,38 @@ func Compact(ctx context.Context, p contract.Provider, system string, messages [
 	if Estimate(messages)+fixed <= budget {
 		return messages, usage, nil
 	}
-	cut := len(messages) - 8
-	if cut < 1 {
-		cut = 1
+	// Collect valid interaction-group boundaries (non-tool messages at index >= 1)
+	// so compaction never orphans tool results from their parent assistant call.
+	boundaries := make([]int, 0, len(messages))
+	for i := 1; i < len(messages); i++ {
+		if messages[i].Role != "tool" {
+			boundaries = append(boundaries, i)
+		}
 	}
-	for cut < len(messages) && messages[cut].Role == "tool" {
-		cut++
-	}
-	if cut >= len(messages) {
+	if len(boundaries) == 0 {
 		return nil, usage, fmt.Errorf("recent tool batch exceeds context budget")
 	}
+	target := len(messages) - 8
+	if target < 1 {
+		target = 1
+	}
+	// Pick the first valid boundary >= target; if the final interaction group
+	// itself contains >= 8 parallel tool results, keep that final group intact
+	// instead of walking past len(messages) and failing.
+	bIdx := len(boundaries) - 1
+	for i, pos := range boundaries {
+		if pos >= target {
+			bIdx = i
+			break
+		}
+	}
+	// If keeping the preferred trailing groups still exceeds the local input
+	// budget, step forward across interaction-group boundaries so older groups
+	// are summarized rather than crashing on a slightly oversized suffix.
+	for bIdx < len(boundaries)-1 && Estimate(messages[boundaries[bIdx]:])+fixed+summaryHeadroom > budget {
+		bIdx++
+	}
+	cut := boundaries[bIdx]
 	suffix := messages[cut:]
 	recentTokens := Estimate(suffix)
 	if recentTokens+fixed+summaryHeadroom > budget {

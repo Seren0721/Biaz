@@ -137,6 +137,10 @@ func TestTransientModelErrorIsFeedbackButLongRateLimitIsNotBusyRetried(t *testin
 			}
 		})
 	}
+	// Already-exhausted modelapi retries must not be multiplied by self-correction.
+	if recoverableModelResponseError(&modelapi.APIError{Phase: "http", HTTPStatus: 503, Retryable: true, RetriesExhausted: true}) {
+		t.Fatal("exhausted modelapi retries should not trigger another self-correction loop")
+	}
 }
 
 func TestReadOnlyMCPFailureIsReturnedButUnknownWriteRemainsUnreplayed(t *testing.T) {

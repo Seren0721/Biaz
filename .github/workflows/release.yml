@@ -58,7 +58,7 @@ jobs:
           'CGO_ENABLED=1' | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           'CC=gcc' | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - run: npm --prefix web ci
-      - run: ${{ matrix.python }} scripts/build.py --package
+      - run: ${{ matrix.python }} scripts/build.py --package --version "${{ github.event.inputs.tag || github.ref_name }}"
       - uses: actions/upload-artifact@v4
         with:
           name: package-${{ runner.os }}
@@ -74,6 +74,9 @@ jobs:
         with:
           path: release
           merge-multiple: true
+      - name: Generate SHA-256 checksums
+        working-directory: release
+        run: sha256sum *.tar.gz *.zip > checksums.txt
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event.inputs.tag || github.ref_name }}

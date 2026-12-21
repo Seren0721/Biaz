@@ -159,7 +159,8 @@ fi
 
 if [ "$GO_STALE" = 1 ]; then
   say '编译 Baiz（首次约 1 分钟）…'
-  CGO_ENABLED=1 go build -trimpath -o bin/baiz ./cmd/baiz
+  BUILD_VER="$(git describe --tags --exact-match HEAD 2>/dev/null || git describe --tags --always --dirty 2>/dev/null || printf 'dev')"
+  CGO_ENABLED=1 go build -trimpath -ldflags "-X baiz/internal/platform.AppVersion=$BUILD_VER" -o bin/baiz ./cmd/baiz
   ok 'Baiz 已编译'
 else
   ok 'Baiz 可执行文件已是最新'

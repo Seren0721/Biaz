@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 
 	"baiz/internal/agent"
 	"baiz/internal/device"
+	"baiz/internal/downloads"
 )
 
 type environmentTransport func(*http.Request) (*http.Response, error)
@@ -384,5 +386,112 @@ func TestFailedEnvironmentCleanupCannotRemainReady(t *testing.T) {
 	}
 	if saved, err := rt.loadJournal(p.DeviceSerial); err != nil || saved == nil {
 		t.Fatal("failed cleanup lost recovery evidence", err)
+	}
+}
+
+func TestFridaMirrorRedirectsAndAggregatedFailures(t *testing.T) {
+	t.Setenv("BAIZ_GITHUB_MIRROR", "https://mirror.example/")
+	mirrorCtx := downloads.WithPolicy(context.Background(), downloads.Policy{Mode: downloads.Mirror})
+	officialCtx := downloads.WithPolicy(context.Background(), downloads.Policy{Mode: downloads.Official})
+
+	sub, _ := url.Parse("https://edgeone.mirror.example/frida/asset.xz")
+	if !allowedDownloadURLContext(mirrorCtx, sub) {
+		t.Fatal("expected mirror subdomain redirect to be allowed in mirror mode")
+	}
+	if allowedDownloadURLContext(officialCtx, sub) {
+		t.Fatal("mirror subdomain must be rejected in official mode")
+	}
+
+	client := fridaDownloadClient()
+	cdnReq, _ := http.NewRequestWithContext(withFridaMirrorCDNRedirect(mirrorCtx), "GET", "https://cdn.example.net/frida-server.xz", nil)
+	if err := client.CheckRedirect(cdnReq, []*http.Request{cdnReq}); err != nil {
+		t.Fatalf("expected public HTTPS CDN redirect in digest-verified mirror mode, got %v", err)
+	}
+	privReq, _ := http.NewRequestWithContext(withFridaMirrorCDNRedirect(mirrorCtx), "GET", "https://127.0.0.1/frida-server.xz", nil)
+	if err := client.CheckRedirect(privReq, []*http.Request{privReq}); err == nil {
+		t.Fatal("private IP redirect must be rejected")
+	}
+	offReq, _ := http.NewRequestWithContext(withFridaMirrorCDNRedirect(officialCtx), "GET", "https://cdn.example.net/frida-server.xz", nil)
+	if err := client.CheckRedirect(offReq, []*http.Request{offReq}); err == nil {
+		t.Fatal("non-GitHub redirect must be rejected in official mode")
+	}
+
+	// When both mirror and official fail, error must surface both causes.
+	_, digest := arm64FridaArchive(t)
+	rt := NewRuntimeIntegration(testStore(t), "fake")
+	defer rt.Close()
+	rt.fridaClient = &http.Client{Transport: environmentTransport(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case r.URL.Host == "api.github.com":
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(fridaReleaseJSON("17.32.1", "arm64", digest))), Header: make(http.Header)}, nil
+		case r.URL.Host == "mirror.example":
+			return &http.Response{StatusCode: 502, Body: io.NopCloser(strings.NewReader("bad gateway")), Header: make(http.Header)}, nil
+		default:
+			return nil, fmt.Errorf("dial tcp 20.6.7.17:443: connectex timeout")
+		}
+	})}
+	_, err := rt.fridaBinary(context.Background(), "17.32.1", "arm64")
+	if err == nil || !strings.Contains(err.Error(), "mirror.example") || !strings.Contains(err.Error(), "github.com") {
+		t.Fatalf("expected aggregated multi-source failure diagnostic, got %v", err)
+	}
+}
+
+type appLaunchRunner struct {
+	base     *baselineRunner
+	launched atomic.Bool
+}
+
+func (r *appLaunchRunner) Run(ctx context.Context, binary string, args ...string) ([]byte, error) {
+	if len(args) >= 4 && args[2] == "shell" && args[3] == "pidof" {
+		return nil, fmt.Errorf("not running")
+	}
+	if len(args) >= 4 && args[2] == "shell" && args[3] == "monkey" {
+		r.launched.Store(true)
+		return []byte("Events injected: 1\n"), nil
+	}
+	return r.base.Run(ctx, binary, args...)
+}
+
+func TestPrepareRuntimeDegradesCleanlyWhenPreloadedFridaFailed(t *testing.T) {
+	s := testStore(t)
+	p := executionProject(t, s, testProject(t, s))
+	runner := &appLaunchRunner{base: &baselineRunner{}}
+	di, err := NewDeviceIntegration(s, "fake-adb", "", device.Options{Runner: runner, Resolver: func(_, configured string) (string, error) { return configured, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := NewRuntimeIntegration(s, "fake")
+	rt.devices = di
+	t.Cleanup(func() { rt.Close(); di.Close() })
+	task := runtimeTask(t, rt.store, p)
+	task.HTTPSMode = "opaque"
+	lab, err := rt.devices.manager.AcquireLab(context.Background(), p.DeviceSerial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lab.Close()
+	rt.fridaClient = &http.Client{Transport: environmentTransport(func(*http.Request) (*http.Response, error) {
+		t.Error("prepareRuntime must reuse preloaded failure instead of stalling VPN again")
+		return nil, fmt.Errorf("should not be called")
+	})}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	d := &runtimeDevice{
+		rt:            rt,
+		t:             task,
+		lab:           lab,
+		ctx:           ctx,
+		cancel:        cancel,
+		vpnReady:      true,
+		lastHeartbeat: time.Now(),
+		preloadErr:    fmt.Errorf("Frida 资源下载失败：镜像与官方均超时"),
+		state:         DeviceCaptureState{Purpose: "testing", Status: "ready", Preparation: "preparing", Package: "com.xiaomi.smarthome", App: "pending"},
+	}
+	if err := d.prepareRuntime(); err != nil {
+		t.Fatalf("expected degraded preparation instead of hard block when Frida preload failed: %v", err)
+	}
+	state := d.status()
+	if !runner.launched.Load() || state.Preparation != "degraded" || state.Debugger != "blocked" || state.App != "running" || state.Status != "ready" {
+		t.Fatalf("unexpected degraded device state: launched=%v state=%+v", runner.launched.Load(), state)
 	}
 }

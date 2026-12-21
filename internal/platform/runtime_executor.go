@@ -77,6 +77,7 @@ type RuntimeIntegration struct {
 	defaultsMu       sync.Mutex
 	hostTools        bool
 	hostInstallRun   func(context.Context, string, []string, []string, string, func(string, int64, int64)) ([]byte, error)
+	userPathWriter   func(context.Context, []string) (UserPathUpdateResult, error)
 	mu               sync.Mutex
 	workers          map[string]runtimeWorker
 	closed           bool
@@ -92,8 +93,13 @@ type runtimeWorker struct {
 
 func NewRuntimeIntegration(s *Store, _ ...string) *RuntimeIntegration {
 	SetManagedToolsRoot(filepath.Join(s.Root, "tools"))
-	// Re-detect after the managed root is known so tools installed by an
-	// earlier run are visible on startup.
+	if paths, err := s.ToolPathsSettings(); err == nil {
+		SetCustomToolPaths(paths.Directories)
+	} else {
+		SetCustomToolPaths(nil)
+	}
+	// Re-detect after the managed root and saved custom directories are known
+	// so tools installed earlier or in user folders are visible on startup.
 	tc := DetectToolchain()
 	return &RuntimeIntegration{store: s, run: agent.Run, recorderRun: agent.Run, reporterRun: agent.Run, unpackRun: agent.Run, captureDoctorRun: agent.Run, detectToolchain: DetectToolchain, toolchain: tc, hostTools: true, intelSessions: map[[sha256.Size]byte]*intelSession{}}
 }
@@ -786,6 +792,7 @@ func (rt *RuntimeIntegration) RegisterRoutes(mux *http.ServeMux) {
 	rt.registerNativeRuntime(mux)
 	rt.registerGuardReviews(mux)
 	rt.store.registerToolsDirectory(mux, nil)
+	rt.registerToolPathRoutes(mux)
 	mux.HandleFunc("GET /api/runtime/defaults", func(w http.ResponseWriter, r *http.Request) {
 		v, e := RuntimeDefaultsStatus(rt.store, rt.Toolchain())
 		respond(w, 200, v, e)

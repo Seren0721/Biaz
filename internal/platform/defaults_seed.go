@@ -84,6 +84,7 @@ type DefaultsStatus struct {
 	ToolsDirectory          string             `json:"tools_directory,omitempty"`
 	ToolsDirectoryAvailable bool               `json:"tools_directory_available"`
 	ToolsDirectoryError     string             `json:"tools_directory_error,omitempty"`
+	CustomToolPaths         []string           `json:"custom_tool_paths"`
 	Version                 int                `json:"version"`
 	SeededAt                string             `json:"seeded_at,omitempty"`
 	JadxCLIReady            bool               `json:"jadx_cli_ready"`
@@ -405,6 +406,11 @@ func RuntimeDefaultsStatus(s *Store, tc Toolchain) (DefaultsStatus, error) {
 	if directoryErr != nil {
 		out.ToolsDirectoryError = directoryErr.Error()
 	}
+	if paths, pathErr := s.ToolPathsSettings(); pathErr == nil {
+		out.CustomToolPaths = paths.Directories
+	} else {
+		out.CustomToolPaths = []string{}
+	}
 	if e != nil {
 		return out, e
 	}
@@ -466,7 +472,7 @@ func RuntimeDefaultsStatus(s *Store, tc Toolchain) (DefaultsStatus, error) {
 		return nil
 	})
 	if tc.JadxCLIPath() == "" {
-		out.Warnings = append(out.Warnings, "未检测到 jadx CLI，请安装 jadx 并加入 PATH")
+		out.Warnings = append(out.Warnings, "未检测到 jadx CLI，可在「内置默认项」一键安装或添加本地工具目录")
 	}
 	if tc.JavaHome == "" {
 		out.Warnings = append(out.Warnings, "未检测到有效 JDK，jadx CLI 暂不可用")
