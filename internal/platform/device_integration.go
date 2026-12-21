@@ -183,6 +183,23 @@ func deviceRespond(w http.ResponseWriter, status int, value any, err error) {
 	respond(w, status, value, err)
 }
 func (d *DeviceIntegration) RegisterRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/devices/discover-mumu", d.request(func(w http.ResponseWriter, r *http.Request) {
+		if !emptyBody(w, r) {
+			return
+		}
+		result, err := d.manager.DiscoverMuMu(r.Context())
+		for _, item := range result.Instances {
+			if item.Status != "connected" && item.Status != "failed" {
+				continue
+			}
+			action := deviceAction{ID: id("device_action"), Serial: item.Serial, Action: "mumu_connect", Status: item.Status, RequestedAt: now(), CompletedAt: now(), Error: item.Error}
+			if auditErr := d.store.transaction(func(tx *sql.Tx) error { return save(tx, "device_action", action.ID, action) }); auditErr != nil {
+				respond(w, 500, nil, auditErr)
+				return
+			}
+		}
+		deviceRespond(w, 200, result, err)
+	}))
 	d.registerCaptureRoutes(mux)
 	d.registerSDKRoutes(mux)
 	register := func(pattern string, handler http.HandlerFunc) { mux.HandleFunc(pattern, d.request(handler)) }

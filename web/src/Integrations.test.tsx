@@ -24,6 +24,42 @@ async function showDeviceActions(){
 }
 
 describe('real device integration controls with a fake API', () => {
+  it.each(['disable','unmount','readOnly'])('aborts pending discovery on %s',async(mode)=>{
+    let signal:AbortSignal|undefined
+    vi.stubGlobal('fetch',vi.fn(async(path:string,init?:RequestInit)=>{
+      if(path==='/api/devices/discover-mumu')return new Promise<Response>((_resolve,reject)=>{
+        signal=init?.signal as AbortSignal
+        signal.addEventListener('abort',()=>reject(new DOMException('Aborted','AbortError')),{once:true})
+      })
+      return path==='/api/devices'?json(inventory([])):json({available:true,emulators:[]})
+    }))
+    const view=render(<DevicesPage/>)
+    fireEvent.click(screen.getByRole('switch',{name:'自动探测在线设备'}))
+    await waitFor(()=>expect(signal).toBeDefined())
+    if(mode==='disable')fireEvent.click(screen.getByRole('switch',{name:'自动探测在线设备'}))
+    else if(mode==='unmount')view.unmount()
+    else view.rerender(<DevicesPage readOnly/>)
+    await act(async()=>{})
+    expect(signal?.aborted).toBe(true)
+    expect(screen.queryByText(/无法连接 Baiz 后端/)).not.toBeInTheDocument()
+  })
+  it('connects MuMu only after enabling detection and stops when disabled', async () => {
+    vi.useFakeTimers()
+    const fetchMock=deviceAPI([],path=>path==='/api/devices/discover-mumu'?json({instances:[]}):undefined)
+    render(<DevicesPage/>)
+    await act(async()=>{})
+    expect(fetchMock.mock.calls.some(([path])=>path==='/api/devices/discover-mumu')).toBe(false)
+    fireEvent.click(screen.getByRole('switch',{name:'自动探测在线设备'}))
+    await act(async()=>{})
+    expect(fetchMock.mock.calls.filter(([path])=>path==='/api/devices/discover-mumu')).toHaveLength(1)
+    expect(localStorage.getItem('baiz.autoDetectMuMu')).toBe('true')
+    await act(async()=>{await vi.advanceTimersByTimeAsync(15000)})
+    expect(fetchMock.mock.calls.filter(([path])=>path==='/api/devices/discover-mumu')).toHaveLength(2)
+    fireEvent.click(screen.getByRole('switch',{name:'自动探测在线设备'}))
+    await act(async()=>{await vi.advanceTimersByTimeAsync(30000)})
+    expect(fetchMock.mock.calls.filter(([path])=>path==='/api/devices/discover-mumu')).toHaveLength(2)
+    expect(localStorage.getItem('baiz.autoDetectMuMu')).toBe('false')
+  })
   it('only discovers devices on mount and requires confirmation before root', async () => {
     const fetchMock = deviceAPI([emulator], path => path.endsWith('/root') ? json({ ...emulator, root_status: 'root' }) : undefined)
     render(<DevicesPage/>)

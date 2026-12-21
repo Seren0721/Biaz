@@ -24,18 +24,21 @@ type launchState struct {
 	Error     string
 }
 type Manager struct {
-	registry    Registry
-	options     Options
-	ctx         context.Context
-	cancel      context.CancelFunc
-	deviceLocks sync.Map
-	avdLocks    sync.Map
-	mu          sync.Mutex
-	launches    map[string]launchState
-	closed      bool
-	wg          sync.WaitGroup
-	javaOnce    sync.Once
-	javaHome    string
+	registry           Registry
+	options            Options
+	ctx                context.Context
+	cancel             context.CancelFunc
+	deviceLocks        sync.Map
+	avdLocks           sync.Map
+	mu                 sync.Mutex
+	launches           map[string]launchState
+	closed             bool
+	wg                 sync.WaitGroup
+	javaOnce           sync.Once
+	javaHome           string
+	mumuMu             sync.RWMutex
+	mumuNames          map[string]string
+	mumuDiscoveryLocks sync.Map
 }
 
 func NewManager(registry Registry, options Options) *Manager {
@@ -305,6 +308,8 @@ func (m *Manager) Inventory(parent context.Context) (Inventory, error) {
 			current.SDKLevel = stored.SDKLevel
 			current.ABI = stored.ABI
 			current.Emulator = stored.Emulator
+			current.Provider = stored.Provider
+			current.InstanceName = stored.InstanceName
 			delete(registered, current.Serial)
 		}
 		if ctx.Err() == nil {
@@ -312,6 +317,10 @@ func (m *Manager) Inventory(parent context.Context) (Inventory, error) {
 			if err != nil {
 				inventory.ADBError = err.Error()
 			}
+		}
+		if name, ok := m.mumuMetadata(current.Serial); ok {
+			current.Provider = "mumu"
+			current.InstanceName = name
 		}
 		inventory.Devices = append(inventory.Devices, current)
 	}
@@ -360,6 +369,12 @@ func (m *Manager) Register(parent context.Context, serial string) (Device, error
 				return Device{}, err
 			}
 			d.Registered = true
+			if previous, ok := registeredMap(records)[serial]; ok {
+				d.Provider, d.InstanceName = previous.Provider, previous.InstanceName
+			}
+			if name, ok := m.mumuMetadata(serial); ok {
+				d.Provider, d.InstanceName = "mumu", name
+			}
 			if err = m.registry.Save(ctx, d); err != nil {
 				return Device{}, err
 			}

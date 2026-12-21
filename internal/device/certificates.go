@@ -43,6 +43,9 @@ func (l *Lab) PlanCertificate(ctx context.Context, certificate []byte) (*Certifi
 	}
 	sdk, e := l.Command(ctx, "shell", "getprop", "ro.build.version.sdk")
 	api, _ := strconv.Atoi(strings.TrimSpace(string(sdk)))
+	if e == nil && api >= 34 {
+		return nil, fmt.Errorf("Android %d（API %d）使用 Conscrypt APEX 证书存储；当前自动安装尚未覆盖应用挂载命名空间，请下载设备 CA 并配置测试 App 信任，再核验握手。Root 已通过检查，重复开启 Root 无法解决此限制", api-20, api)
+	}
 	if e != nil || api < 26 || api > 33 {
 		return nil, fmt.Errorf("此版本的系统 CA 自动配置尚未验证，请手动配置证书（当前支持 Android 8–13）")
 	}

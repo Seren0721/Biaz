@@ -23,6 +23,32 @@ type certificateRestoreRunner struct {
 	changed, detached, lazy, removed bool
 }
 
+type android15CertificateRunner struct{ calls []string }
+
+func (r *android15CertificateRunner) Run(_ context.Context, _ string, args ...string) ([]byte, error) {
+	command := strings.Join(args[2:], " ")
+	r.calls = append(r.calls, command)
+	switch command {
+	case "shell id -u":
+		return []byte("0"), nil
+	case "shell getprop ro.build.version.sdk":
+		return []byte("35"), nil
+	default:
+		return nil, fmt.Errorf("unexpected command: %s", command)
+	}
+}
+func TestAndroid15CertificatePlanStopsBeforeUnverifiedMount(t *testing.T) {
+	runner := &android15CertificateRunner{}
+	lab := &Lab{manager: &Manager{options: Options{Runner: runner}}, Serial: "fixture"}
+	_, err := lab.PlanCertificate(context.Background(), []byte("certificate"))
+	if err == nil || !strings.Contains(err.Error(), "应用挂载命名空间") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(runner.calls) != 2 {
+		t.Fatalf("unexpected commands: %v", runner.calls)
+	}
+}
+
 func (r *certificateRestoreRunner) Run(_ context.Context, _ string, args ...string) ([]byte, error) {
 	command := strings.Join(args[2:], " ")
 	switch command {
@@ -196,6 +222,8 @@ func (r *suCertificateRunner) Run(_ context.Context, _ string, args ...string) (
 	cmd := strings.Join(args[2:], " ")
 	r.calls = append(r.calls, cmd)
 	switch {
+	case cmd == "shell id -u":
+		return []byte("2000"), nil
 	case cmd == "shell su -c id -u":
 		r.probes++
 		if r.denied {
@@ -245,7 +273,7 @@ func (r *suCertificateRunner) Run(_ context.Context, _ string, args ...string) (
 		r.mounted = false
 		delete(r.files, r.lease.Filename)
 		return nil, nil
-	case cmd == "shell su -c rm -rf "+r.lease.Directory:
+	case r.lease != nil && cmd == "shell su -c rm -rf "+r.lease.Directory:
 		return nil, nil
 	}
 	return nil, errors.New("unexpected su certificate command: " + cmd)

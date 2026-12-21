@@ -22,7 +22,9 @@ type Lab struct {
 	binary, Serial string
 	release        func()
 	rootMu         sync.Mutex
+	rootProbeLocks sync.Map
 	rootGranted    bool
+	rootDirect     bool
 }
 
 func (m *Manager) AcquireLab(ctx context.Context, serial string) (*Lab, error) {
@@ -98,46 +100,63 @@ func (l *Lab) commandOutput(ctx context.Context, limit int, args ...string) ([]b
 // reached through su, which may show a superuser prompt. Grants are cached so
 // repeated planning does not ask again; denials are retried on the next call.
 func (l *Lab) RootAvailable(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return false
+	}
 	l.rootMu.Lock()
 	granted := l.rootGranted
 	l.rootMu.Unlock()
 	if granted {
 		return true
 	}
-	if l.Emulator {
-		out, err := l.Command(ctx, "shell", "id", "-u")
-		if err != nil || strings.TrimSpace(string(out)) != "0" {
-			return false
-		}
-	} else {
-		probe, cancel := context.WithTimeout(ctx, 30*time.Second)
-		out, err := l.Command(probe, "shell", "su", "-c", "id -u")
-		cancel()
-		if err != nil {
-			return false
-		}
-		rooted := false
-		for _, line := range strings.Split(string(out), "\n") {
-			if strings.TrimSpace(line) == "0" {
-				rooted = true
-				break
-			}
-		}
-		if !rooted {
-			return false
+	probe, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	release, err := acquire(probe, &l.rootProbeLocks, "root")
+	if err != nil {
+		return false
+	}
+	defer release()
+	l.rootMu.Lock()
+	granted = l.rootGranted
+	l.rootMu.Unlock()
+	if granted {
+		return true
+	}
+	// Some third-party emulators expose root adbd without QEMU properties or su.
+	out, err := l.Command(probe, "shell", "id", "-u")
+	if err == nil && probe.Err() == nil && strings.TrimSpace(string(out)) == "0" {
+		l.rootMu.Lock()
+		l.rootGranted = true
+		l.rootDirect = true
+		l.rootMu.Unlock()
+		return true
+	}
+	if l.Emulator || probe.Err() != nil {
+		return false
+	}
+	out, err = l.Command(probe, "shell", "su", "-c", "id -u")
+	if err != nil || probe.Err() != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.TrimSpace(line) == "0" {
+			l.rootMu.Lock()
+			l.rootGranted = true
+			l.rootMu.Unlock()
+			return true
 		}
 	}
-	l.rootMu.Lock()
-	l.rootGranted = true
-	l.rootMu.Unlock()
-	return true
+	return false
 }
 
 // privileged runs one fixed command as root: through adbd on a rooted test
 // emulator, or through su on a rooted physical device. Callers must only pass
 // constant commands and paths already validated by lease patterns.
 func (l *Lab) privileged(ctx context.Context, command string, args ...string) ([]byte, error) {
-	if l.Emulator {
+	l.rootMu.Lock()
+	direct := l.rootDirect
+	l.rootMu.Unlock()
+	if l.Emulator || direct {
 		return l.Command(ctx, append([]string{"shell", command}, args...)...)
 	}
 	return l.Command(ctx, "shell", "su", "-c", strings.Join(append([]string{command}, args...), " "))
@@ -145,7 +164,10 @@ func (l *Lab) privileged(ctx context.Context, command string, args ...string) ([
 
 // privilegedScript executes a script already pushed to the device as root.
 func (l *Lab) privilegedScript(ctx context.Context, path string) ([]byte, error) {
-	if l.Emulator {
+	l.rootMu.Lock()
+	direct := l.rootDirect
+	l.rootMu.Unlock()
+	if l.Emulator || direct {
 		return l.Command(ctx, "shell", "sh", path)
 	}
 	return l.Command(ctx, "shell", "su", "-c", "sh "+path)
